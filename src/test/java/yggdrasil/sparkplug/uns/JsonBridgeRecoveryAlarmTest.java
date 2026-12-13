@@ -67,9 +67,14 @@ class JsonBridgeRecoveryAlarmTest {
     }
 
     private static Map<String, String> retainedOutput() {
+        return retainedOutput("true");
+    }
+
+    /** @param online the retained {@code _status.online}: true, false (NDEATH before the restart) or null */
+    private static Map<String, String> retainedOutput(String online) {
         Map<String, String> r = new LinkedHashMap<>();
         r.put("uns/v1/G1/E1/_node/Rpm", "{\"v\":1,\"value\":40,\"datatype\":\"Int32\",\"state\":\"LIVE\",\"generation\":\"E1@1000\",\"seq\":40}");
-        r.put(STATUS, "{\"v\":1,\"profile\":\"generic\",\"online\":true,\"ready\":true,\"generation\":\"E1@1000\",\"bdSeq\":0,"
+        r.put(STATUS, "{\"v\":1,\"profile\":\"generic\",\"online\":" + online + ",\"ready\":false,\"generation\":\"E1@1000\",\"bdSeq\":0,"
                 + "\"definition\":{\"allowed\":[],\"result\":\"MISSING\"},\"counters\":{\"seqGaps\":0,\"rejectedSamples\":0,\"notInBirth\":0}}");
         return r;
     }
@@ -133,6 +138,41 @@ class JsonBridgeRecoveryAlarmTest {
         assertFalse(dead.has("recovery"), "the edge is known to be offline: nothing left to recover");
         now[0] = 5 * RECOVERY;
         assertNull(status(core.tick()));
+    }
+
+    @Test void restart_ofAnEdgeAlreadyOffline_startsNoRecovery_andALiveNbirthStillWorks() throws Exception {
+        JsonNode st = status(core.restore(retainedOutput("false")));
+        assertTrue(st.get("online").isNull(), "online unconfirmed after a restart, as before");
+        assertFalse(st.has("recovery"), "the edge sent NDEATH before the restart: nothing to wait for");
+        now[0] = 5 * RECOVERY;
+        assertNull(status(core.tick()), "no alarm for an edge that stays offline");
+        JsonNode live = status(core.onMessage("spBv1.0/G1/NBIRTH/E1", nbirth(4000)));
+        assertTrue(live.get("ready").asBoolean());
+        assertFalse(live.has("recovery"));
+    }
+
+    @Test void restart_ofAnEdgeWhoseOnlineWasUnconfirmed_stillRecovers() throws Exception {
+        now[0] = 70;
+        assertEquals(70, status(core.restore(retainedOutput("null"))).get("recovery").get("since").asLong(),
+                "online null means the bridge did not know: it waits as for a live edge");
+    }
+
+    @Test void reconnect_afterNdeath_startsNoRecovery() throws Exception {
+        liveSessionUpToSeq(5);
+        core.onMessage("spBv1.0/G1/NDEATH/E1", nbirth(1000));
+        assertFalse(status(core.reconnected()).has("recovery"));
+        now[0] = 5 * RECOVERY;
+        assertNull(status(core.tick()));
+    }
+
+    @Test void offlineEdge_staysOfflineThroughACertificate_untilLiveDataArrives() throws Exception {
+        core.restore(retainedOutput("false"));
+        core.onMessage(CERT_NBIRTH, nbirth(1000));   // certificates outlive NDEATH: not proof of life
+        assertFalse(status(core.reconnected()).has("recovery"), "still offline as far as the bridge knows");
+        core.onMessage(CERT_NBIRTH, nbirth(1000));
+        ndata(41, 41);                                // live DATA: the edge is back
+        now[0] = 900;
+        assertEquals(900, status(core.reconnected()).get("recovery").get("since").asLong(), "a live edge recovers again");
     }
 
     @Test void recoveryMillis_mustBePositive() {
