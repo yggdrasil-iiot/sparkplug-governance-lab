@@ -1,0 +1,169 @@
+# UNS JSON 브리지 출력 계약 (초안 v1)
+
+> 상태: 초안 v1 (2026-12-13)
+>
+> ADR-0004의 governed Sparkplug→JSON 브리지가 발행할 출력 규격이다. 현재 `SparkplugToJsonBridge`는 이 계약을 아직 구현하지 않았다(별칭을 해소해 `{"value":…}`만 발행한다). 영문 번역본은 [`uns-json-bridge-contract.en.md`](uns-json-bridge-contract.en.md)이다.
+
+## 1. 범위
+
+- JSON 네임스페이스의 소비자 중립 계약이다. 특정 플랫폼의 속성 모델 같은 소비자별 매핑은 범위 밖이다.
+- 브리지는 Primary Host가 아니다(ADR-0001). 완전한 이력은 기록 계층의 몫이다. 브리지는 누락을 메울 의무가 없으며 누락을 드러낼 뿐이다.
+- 명령 경로(NCMD, DCMD)는 범위 밖이다. 브리지는 NCMD나 STATE를 발행하지 않는다.
+- 1차 구현 범위는 영속 세션 모드(`--session`)의 Muninn 엣지이다. Muninn 저장소: [yggdrasil-iiot/muninn](https://github.com/yggdrasil-iiot/muninn).
+
+## 2. 입력 전제 (Muninn `--session`)
+
+Muninn README와 소스를 기준으로 정리한 전제이다.
+
+| 항목 | 사실 |
+| --- | --- |
+| NBIRTH | `governed_definition`(Bytes), `bdSeq`(Int64), `Node Control/Rebirth`(false) 세 메트릭만 들어 있다. 값 메트릭은 없다. |
+| 첫 값 위치 | 디바이스가 있으면 DBIRTH에, 없으면 NDATA에 담긴다. `--hierarchy`가 없으면 NDATA 메트릭 이름은 어떤 birth에도 선언되지 않는다. |
+| 별칭 | Muninn은 별칭을 쓰지 않는다. |
+| `seq` | NBIRTH에서 0으로 시작해 메시지마다 1씩 증가하고 255 다음에는 0이 된다. NDEATH에는 없다. |
+| `bdSeq` | NBIRTH와 NDEATH에만 담기고 DATA에는 없다. 메모리 카운터이므로 새 프로세스가 시작하면 0부터 다시 시작한다. |
+| QoS | NBIRTH, DBIRTH, NDATA, DDATA는 QoS 0이고 NDEATH만 QoS 1이다. |
+| 정의 검증 | Muninn은 정의 바이트의 SHA-256을 같은 디렉터리의 `manifest.json`과 비교한다. 이는 출처 무결성 확인이며 발행자 인증이 아니다. 정의의 `ref`와 `version`은 NBIRTH에 없으며 브리지는 설정에서만 읽는다. |
+| 샘플 메타데이터 | 각 샘플 메트릭에는 항상 `Quality`(Int32: 192/0/500)와 `ua_statuscode`(UInt32) 속성이 붙는다. `ua_server_timestamp`와 메트릭 `timestamp`(소스 시각)는 값이 없으면 생략하며 전송 시각으로 채우지 않는다. |
+| Rebirth | NCMD Rebirth를 받으면 Muninn은 정의를 다시 검증하고 재발행한다. 검증에 실패하면 NDEATH를 보내고 종료한다. Muninn은 스스로 rebirth하지 않는다. |
+| 발행 방식 | Muninn은 예외 보고 방식이 아니라 주기마다 모든 멤버를 발행한다. |
+
+## 3. 입력 프로필
+
+- 입력 프로필은 입력에서 추론하지 않고 브리지 설정에서 엣지별로 고정한다. 추론하면 발행자가 `governed_definition`을 빼서 프로필을 낮출 수 있다.
+- `governed`: 등록된 Muninn 엣지용이다. 허용 digest 집합(§6) 설정이 필수이다. `Quality`나 `ua_statuscode`가 빠졌거나 형식이 잘못된 샘플은 거부한다.
+- `generic`: 그 밖의 발행자용이다. 빠진 필드는 생략한다. 어떤 프로필에서도 브리지는 `Quality` 192를 임의로 생성하지 않는다.
+- NBIRTH의 `governed_definition` 유무는 설정과 대조하는 교차 확인 용도일 뿐이다.
+- 발행자와 토픽의 결합은 브로커 ACL의 몫이다. ACL을 강제하기 전에는 프로필 설정만으로 발행자 인증이 되지 않는다.
+- 설정한 프로필은 `_status.profile`에 노출한다.
+
+## 4. 토픽과 값 메시지
+
+- 토픽은 `uns/v1/{group}/{edge}/{device}/{metricPath}`이다.
+- 디바이스 계층은 항상 둔다. 현재 규칙 `uns/{group}/{edge}/{metricPath}`에서는 두 디바이스의 같은 메트릭이 서로 덮어쓴다. 노드 수준 메트릭은 디바이스 자리에 `_node`를 쓴다. `_`로 시작하는 디바이스 ID(`_node`, `_status` 등)는 예약되어 있다.
+- 경로에 `v1`을 넣는 이유는 페이로드 버전만으로 토픽 구조 변경을 알릴 수 없고, 구조를 바꾸면 기존 `uns/` 구독이 깨지기 때문이다.
+- 식별자 안의 `:`은 그대로 유지한다(네임스페이스 표준 §2).
+- 값 메시지는 토픽당 retained 메시지 1건이며 QoS 1로 발행한다.
+
+```json
+{"v":1,"value":42.5,"datatype":"Double","sourceTime":1765600000123,"serverTime":1765600000125,"quality":192,"uaStatusCode":0,"state":"LIVE","generation":"E1@1765600000000","seq":17,"definitionSha256":"9f2c…"}
+```
+
+| 필드 | 필수 | 규칙 |
+| --- | --- | --- |
+| `v` | 예 | JSON 계약 메이저 버전이다. 필드 추가는 하위 호환되며 소비자는 모르는 필드를 무시한다. UDT SemVer와 별개이다. |
+| `value` | 예 | 아래 값 표현 규칙을 따른다. |
+| `datatype` | 예 | Sparkplug `MetricDataType` 이름이다. |
+| `sourceTime` | 아니오 | 메트릭 `timestamp`이다. 값이 없으면 생략하며 전송 시각이나 브리지 수신 시각으로 채우지 않는다. |
+| `serverTime` | 아니오 | 속성 `ua_server_timestamp`이다. 값이 없으면 생략한다. |
+| `quality` | `governed` 예 / `generic` 아니오 | 원본 `Quality`이다. 브리지가 바꾸지 않는다. |
+| `uaStatusCode` | `governed` 예 / `generic` 아니오 | 원본 `ua_statuscode`(UInt32)이다. |
+| `state` | 예 | `LIVE` 또는 `STALE`이다. 브리지가 관측한 세션 상태이며 소스의 `quality`와 별개이다. |
+| `staleReason` | `STALE`일 때 | `NDEATH`, `DDEATH`, `SEQ_GAP`, `DIGEST_MISMATCH`, `MISSING_METADATA`, `BRIDGE_RESTART`, `NOT_IN_BIRTH` 중 하나이다. |
+| `generation` | 예 | 브리지가 수락한 NBIRTH에 부여하는 식별자이다. 엣지와 NBIRTH 페이로드 타임스탬프를 합쳐 만든다. `bdSeq`는 0부터 다시 시작하므로 세션 구분에 쓸 수 없다. 소비자는 이 값으로 값 메시지와 `_status`를 대조한다. 입력 구별 자체를 보장하지는 않는다(§5 한계). |
+| `seq` | 아니오 | 값이 담긴 DATA 메시지의 `seq`이다. `STALE` 재발행에는 없다. |
+| `definitionSha256` | `governed` 예 | 이 값이 속한 세대의 NBIRTH `governed_definition` 바이트 SHA-256(16진수)이다. |
+
+값 표현 규칙:
+- 2^53을 넘는 Int64/UInt64는 문자열로 발행하며 `datatype`으로 타입을 구분한다.
+- NaN과 ±Infinity는 문자열 `"NaN"`, `"Infinity"`, `"-Infinity"`로 발행한다.
+- 문자열에는 완전한 JSON 이스케이프를 적용한다.
+- Sparkplug `is_null`은 `"value": null`로 발행한다.
+- Bytes 메트릭 값은 v1에서 발행하지 않는다.
+- `is_historical` 값은 retained 현재 값을 덮어쓰지 않아야 하며 v1에서는 발행하지 않는다.
+- `_types_/`, `Node Control/`, `bdSeq`, `governed_definition` 메트릭은 값 토픽으로 발행하지 않는다.
+
+## 5. 세션 규칙
+
+상태 토픽은 `uns/v1/{group}/{edge}/_status/state`이며 retained, QoS 1로 발행한다.
+
+```json
+{"v":1,"profile":"governed","online":true,"ready":true,"generation":"E1@1765600000000","bdSeq":0,"definition":{"observedSha256":"9f2c…","allowed":["9f2c…","41ab…"],"result":"VERIFIED","ref":"line1-mixer","version":"2.27.0"},"counters":{"seqGaps":0,"rejectedSamples":0,"notInBirth":0}}
+```
+
+`online`은 Sparkplug 연결 상태이고 `ready`는 데이터를 신뢰할 수 있는지 나타낸다. `ref`와 `version`은 설정에서 가져온다.
+
+브리지 상태 토픽은 `uns/v1/_bridge/{bridgeId}`(retained)이며 MQTT Will로 `{"online": false}`를 설정한다. 브리지가 비정상 종료해도 retained `LIVE` 값이 남으므로 이 값이 `false`인 동안 소비자는 그 브리지가 발행한 모든 `state`를 신뢰하지 않는다.
+
+| 사건 | 브리지 동작 |
+| --- | --- |
+| NBIRTH | 새 `generation`을 연다. 이 엣지의 이름·별칭 캐시(별칭 키: group, edge, device 또는 `_node`, alias)를 비운다. 다음 `seq` 기대값을 1로 둔다. digest를 계산해 판정한다(§6). `_status`를 갱신한다. NBIRTH에는 값이 없으므로 값 메시지는 발행하지 않는다. |
+| DBIRTH | 이 디바이스의 이름과 타입을 캐시에 등록하고 값을 `LIVE`로 발행한다. |
+| 기대 `seq`의 DATA | 이름, 타입, 메타데이터를 검사한 뒤 `LIVE`로 발행한다. |
+| 어떤 birth에도 없는 이름의 DATA | `governed`에서는 허용 digest 집합의 정의 멤버와 비교해 없으면 거부하고 `notInBirth`를 올린다. `generic`에서는 발행한다. |
+| `governed` 샘플의 `Quality`/`ua_statuscode` 누락 또는 형식 오류 | 샘플을 거부하고 이전 값을 `STALE`(`MISSING_METADATA`)로 재발행한다. `rejectedSamples`를 올린다. |
+| 짧은 재정렬 창 안의 `seq` 중복 또는 순서 바뀜 | 중복을 버리고 창 안에서 순서를 바로잡으며 255→0 순환을 처리한다. |
+| 창 이후에도 남는 `seq` 앞쪽 누락 | 영향받는 값을 `STALE`(`SEQ_GAP`)로 바꾸고 `seqGaps`를 올린다. 확인된 같은 세대 안에서는 뒤이은 샘플이 이름, 타입, 메타데이터 검사를 통과하면 그 메트릭이 `LIVE`로 복귀한다. Muninn은 주기마다 모든 멤버를 보내므로 다음 주기에 복구된다. |
+| `seq` 0 또는 초기화 의심(birth 유실 가능) | 세대가 불확실하다. 엣지를 `STALE`로 표시하고 `$sparkplug/certificates/#`를 재구독해 retained NBIRTH/DBIRTH를 받는다. 허용 digest 집합 안이면 새 세대를 열고, 밖이면 §6 규칙을 따른다. 정해진 시간 안에 복구되지 않으면 경보 수준을 높인다. |
+| 현재 세대 `bdSeq`와 같은 NDEATH | `_status.online=false`, `ready=false`로 바꾼다. 이 엣지의 값은 삭제하지 않고 마지막 값 그대로 `STALE`(`NDEATH`)로 재발행한다(Kafka egress의 STALE tombstone과 같은 방식, 네임스페이스 표준 §2.2). 다음 NBIRTH까지 DATA를 거부한다. |
+| 다른 `bdSeq`의 NDEATH | 이전 세대의 늦은 Will로 보고 무시한다. 재시작한 프로세스가 우연히 `bdSeq` 0을 다시 쓸 수 있다(한계). |
+| DDEATH | 그 디바이스만 `STALE`(`DDEATH`)로 표시하고 새 DBIRTH까지 DDATA를 거부한다. Muninn은 DDEATH를 보내지 않으며 `generic` 발행자용 규칙이다. |
+| 새 birth에서 빠진 메트릭 또는 디바이스 | 토픽을 `STALE`로 표시한 뒤 정해진 시간이 지나면 빈 retained 메시지로 지운다. |
+| 브리지 재시작 | 1) 먼저 브리지가 발행한 `uns/v1/{group}/#`를 구독해 retained 토픽 목록을 파악한다. 2) 그 토픽들을 `STALE`(`BRIDGE_RESTART`)로 재발행한다. 3) `$sparkplug/certificates/#`에서 NBIRTH/DBIRTH를 받는다. 4) `seq` 기준은 인증서의 0이 아니라 첫 실시간 DATA에서 잡는다. |
+| 브로커 연결 끊김 | 재연결 후 브리지 재시작과 같이 처리한다. |
+
+Aware 인증서 활용(2026-12-13 실측, ADR-0002 §3.1):
+- 인증서는 원본 birth 페이로드이며 NDEATH 이후에도 남는다. 인증서 birth에서는 세대 정보만 얻는다. 새 DATA가 올 때까지 값은 `STALE`로 유지하고, 실시간 메시지가 올 때까지 `online`은 미확정 상태로 둔다.
+- 새 NBIRTH가 와도 이전 세션의 DBIRTH 인증서는 지워지지 않는다. 같은 엣지의 NBIRTH 인증서 타임스탬프보다 페이로드 타임스탬프가 엄격히 앞선 DBIRTH 인증서는 버린다. 타임스탬프가 같으면 유효하다(실측: 같은 밀리초). 두 타임스탬프 모두 엣지 자체 시계에서 나오므로 시각 동기화가 필요 없다. 다만 엣지가 페이로드 타임스탬프를 채워야 하며 Muninn은 이를 채운다.
+- 인증서에는 메시지 만료 시간 `sparkplug.systopic.msgExpiry`(기본 4294967296초)가 설정된다. 운영자가 이 값을 줄여 인증서가 사라지면 브리지는 다음 실시간 birth가 올 때까지 엣지를 `STALE`로 유지한다.
+
+브리지는 NCMD나 STATE를 발행하지 않는다. Primary Host가 아니며, rebirth 재검증이 실패하면 Muninn이 피드를 종료하므로 비-Primary 브리지가 피드를 중단시킬 위험을 막아야 한다.
+
+한계:
+- birth 유실 뒤 `seq`가 우연히 기대값과 맞으면 브리지는 세대 교체를 감지하지 못한다.
+- 입력 QoS가 0이므로 출력 QoS 1은 종단 간 보장이 아니다.
+
+## 6. 정의 digest 판정
+
+- 브리지는 항상 NBIRTH의 `governed_definition` 바이트에서 SHA-256을 계산한다.
+- `governed` 프로필에서는 설정으로 엣지별 허용 digest 집합을 지정한다. 집합에는 현재 정의를 넣으며 롤아웃 기간에만 다음 정의를 함께 넣는다. 이 집합은 Muninn이 검증하는 같은 원본(`recipe/<ref>/<version>/`와 `manifest.json`)에서 생성한다. 마운트된 레지스트리와 대조하는 재검증은 선택 사항이다.
+- 판정 결과는 네 가지이다.
+  - `VERIFIED`: 허용 집합에 들어 있다.
+  - `MISMATCH`: 허용 집합 밖에 있다.
+  - `MISSING`: NBIRTH에 정의가 없다.
+  - `UNCONFIGURED`: 허용 집합이 설정되지 않았다(`governed`에서는 설정 오류이며 차단한다).
+- `governed`에서 `VERIFIED`가 아니면 그 세대의 새 값을 차단한다. 직전에 수락된 세대의 값은 원래 `definitionSha256`을 유지한 채 `STALE`(`DIGEST_MISMATCH`)로 재발행한다. 관측된 digest, 허용 집합, 판정 결과를 `_status.definition`에 기록한다. 선택 사항으로 차단된 값을 non-retained 격리 토픽 `uns/v1/_quarantine/{group}/{edge}/…`로 보낼 수 있다(ADR-0009 DLQ와 마찬가지로 삭제가 아닌 격리이다).
+- `generic`에서는 차단하지 않고 판정 결과만 기록한다.
+- 원본 `spBv1.0` 메시지와 기록 계층은 건드리지 않는다. 파생 사본을 차단하는 일은 "OT 데이터는 버리지 않는다"(ADR-0012) 원칙과 충돌하지 않는다. DriftMonitor(ADR-0012)는 관측 용도이며, 이 판정으로 브리지 출력 적합 여부를 가린다.
+- digest 일치는 출처 무결성 확인이며 발행자 인증이 아니다.
+
+## 7. 전달
+
+- 값 메시지, `_status`, 브리지 상태는 모두 retained, QoS 1로 발행한다. retained 메시지가 유실되면 잘못된 마지막 값이 그대로 남는다.
+- 상태가 바뀔 때는 `_status`를 먼저 발행하고 값 메시지를 뒤에 발행한다. 둘은 한 묶음으로 전달되지 않으므로 소비자는 값의 `generation`과 `_status.generation`을 비교한다.
+- 브리지는 이력을 보장하지 않는다. 이 출력으로 쌓은 이력은 정본이 아니다.
+
+## 8. 검증 시나리오
+
+아래 목록은 아직 구현하지 않은 게이트 후보이다. 구성은 Muninn 또는 합성 Tahu 발행자 → Sparkplug Aware Extension을 적용한 HiveMQ CE → 브리지 → JSON 관측기이다. 한 엣지에 Muninn 인스턴스 둘을 띄우면 클라이언트 ID가 충돌하므로 디바이스 충돌, `seq` 주입, `generic` 입력 검증에는 합성 발행자가 필요하다.
+
+| # | 시나리오 | 입력 | 기대 |
+| --- | --- | --- | --- |
+| 1 | 같은 메트릭 이름을 쓰는 두 디바이스 | 합성 | 서로 다른 토픽으로 발행 |
+| 2 | Uncertain(192 + Uncertain 코드) | Muninn + 모의 상태 | `quality` 192, 원본 `uaStatusCode` |
+| 3 | `Uncertain_LastUsableValue` | 위와 같음 | `quality` 500 |
+| 4 | 소스 타임스탬프 없음 | 합성 | `sourceTime` 생략, 브리지 시각으로 채우지 않음 |
+| 5 | NDEATH | Muninn | 모든 값 `STALE`(`NDEATH`), `online=false` |
+| 6 | NDEATH 이후 다음 NBIRTH 전의 DATA | 합성 | 거부 |
+| 7 | `seq` 앞쪽 누락 | 합성 | `STALE`(`SEQ_GAP`), 다음 주기에 메트릭별 `LIVE` 복귀 |
+| 8 | `seq` 중복, 순서 바뀜, 255→0 | 합성 | 중복 폐기, 순환 처리 |
+| 9 | `seq` 0 재등장(birth 유실) | 합성 | 엣지 `STALE`, 인증서에서 복구 |
+| 10 | 브리지 재시작 | Muninn | 기존 retained `STALE`(`BRIDGE_RESTART`), 인증서에서 DBIRTH 복구, 첫 DATA에서 `seq` 기준 설정 |
+| 11 | 새 세션이 DBIRTH 없이 NBIRTH만 보낸 뒤 브리지 재시작 | 합성 | 타임스탬프로 이전 DBIRTH 인증서 폐기 |
+| 12 | NDEATH 이후 브리지 재시작 | 합성 | 인증서는 있으나 `online` 미확정, 값 `STALE` |
+| 13 | 브리지 강제 종료 | Muninn | `_bridge` Will `online:false` |
+| 14 | 재시작으로 `bdSeq` 0 반복 | Muninn 재시작 | 새 `generation`으로 구분 |
+| 15 | 허용 집합 밖의 digest | 정상 Muninn, 브리지 집합만 변경 | 새 값 차단, 이전 값 `STALE`(`DIGEST_MISMATCH`) |
+| 16 | 롤아웃(집합에 현재 + 다음 포함) | Muninn 정의 변경 + rebirth | 공백 없이 새 세대 `VERIFIED` |
+| 17 | `Quality` 없는 `governed` 샘플 | 합성 | 거부, `MISSING_METADATA` |
+| 18 | `generic` 발행자 | 합성 | 누락 필드 생략, 192 임의 생성 없음 |
+| 19 | 새 birth에서 빠진 메트릭 | 합성 | `STALE` 표시 후 삭제 |
+| 20 | DDEATH | 합성 | 그 디바이스만 `STALE` |
+| 21 | Int64 경계값, NaN, 특수 문자열 | 합성 | §4 규칙과 일치 |
+
+시나리오 10~12의 브로커 인증서 동작은 이미 실측했다(ADR-0002 §3.1). 여기서는 브리지 동작을 검증한다.
+
+## 9. 남은 결정
+
+- Kafka egress 키는 노드 수준에서 셀 이름을 쓴다(네임스페이스 표준 §2.2). `_node`와 다르므로 논리 식별자를 통일할지와 Kafka 키를 이관할지는 아직 정하지 않았다.
+- 전환 기간에 기존 `uns/{group}/{edge}/{metricPath}` 경로를 함께 유지할지는 아직 정하지 않았다.

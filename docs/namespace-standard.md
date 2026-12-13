@@ -26,7 +26,11 @@ Sparkplug B 표준의 고정 4단계 토픽 구조(`spBv1.0/{group}/{msgtype}/{e
   - `device_id` = 물리적 설비 고유 식별자 (예: `Press01`)
   - 설비 내부 구조: **메트릭 경로(Metric Path)** 로 표현 (예: `Hydraulics/Pump/Pressure`)
 - **트레이드오프 명시**: 단일 토픽 세그먼트 내 계층 인코딩 방식으로 인해 MQTT 와일드카드를 통한 "특정 Area 전체 구독" 등의 부분 계층 필터링이 제한됩니다. 이러한 횡단 분석 쿼리는 별도의 JSON 브리지(ADR-0004) 또는 다운스트림 인덱싱 엔진으로 보완합니다.
-- 계층 구분자(`:`)는 네임스페이스 내부 예약어로 지정되며, 일반 명명 문자열 내 사용이 엄격히 금지됩니다 (§3).
+- 계층 구분자(`:`)는 `group_id`, `edge_node_id`, `device_id`의 계층 구분에만 쓰이며, 단일 계층 이름 안에서는 사용할 수 없습니다 (§3).
+- 아래 두 가지 계층 인코딩 방식을 모두 인정합니다.
+  - **(A) `group_id`·`edge_node_id` 계층 인코딩**: 상위 ISA-95 계층을 `:`으로 구분해 `group_id`(`{Enterprise}:{Site}:{Area}`)와 `edge_node_id`(`{Line}:{Cell-or-Gateway}`)에 담는 방식.
+  - **(B) `device_id` 계층 인코딩 (Muninn)**: 거버넌스 적용 Sparkplug 피드(Muninn)에서 계층 최상위부터 인스턴스까지의 `equipmentInstanceId`를 `:`으로 이어 `device_id`에 담는 방식(예: `synthetic-site:record-line-a`; UMH의 Sparkplug B 입력에서 `:`이 `.`으로 바뀌어 `location_path`로 처리됨).
+- 각 네임스페이스에는 사용하는 인코딩 방식을 명시해야 하며, 소비 측에서 다른 방식을 가정해서는 안 됩니다.
 - **OPC UA 데이터 소스 연계**: OPC UA Browse 계층을 ISA-95 UNS 경로로 정규화할 때, 네임스페이스 인덱스(`ns=`)만 다르고 BrowseName이 동일한 노드는 메트릭 충돌이 발생할 수 있으므로 식별자 정규화 규칙을 적용합니다 (ADR-0010 평탄화 규칙 준수).
 
 ### 2.2 Kafka Egress 매핑 (IT 데이터 파이프라인 확장, ADR-0009)
@@ -42,7 +46,8 @@ UNS 데이터를 상위 엔터프라이즈 분석 및 카프카 스트림으로 
 ## 3. 식별자 명명 규약 및 전역 유일성 (ADR-0006)
 - `group_id`, `edge_node_id`, `device_id`는 전사 범위에서 **전역 유일성(Globally Unique)** 을 가져야 하며, 중앙 식별자 레지스트리를 통해 발급 및 관리합니다.
 - 파생되는 **MQTT Client ID 유일성 보장**: `edge-{group}-{edge}` 명명 규칙을 적용하여 중복 접속 시 발생하는 세션 탈취(Session Takeover) 및 LWT NDEATH 연쇄 플래핑(Flapping) 장애를 원천 방지합니다.
-- **허용 문자 집합**: `[A-Za-z0-9_-]`, 계층 구분자 `:`(group 한정). 공백, `/`, MQTT 예약 와일드카드(`+`, `#`) 사용 금지.
+- **허용 문자 집합**: 단일 계층 이름에는 `[A-Za-z0-9_-]`만 허용하며, `:`은 `group_id`, `edge_node_id`, `device_id`의 계층 구분자로만 사용할 수 있습니다. 공백, `/`, MQTT 예약 와일드카드(`+`, `#`)는 사용할 수 없습니다.
+- **예약 `device_id`**: `_`로 시작하는 `device_id`는 JSON 브리지용으로 예약되어 있으며(`_node`, `_status`), 레지스트리에서 발급해서는 안 됩니다.
 - **브로커 감시 체계**: 짧은 시간 내 빈번한 재접속을 감지하는 플랩 감지(Flap Detection) 모니터링을 상시 운용합니다.
 
 ---
@@ -50,7 +55,7 @@ UNS 데이터를 상위 엔터프라이즈 분석 및 카프카 스트림으로 
 ## 4. 메트릭 명명 규칙 및 데이터 계약
 - **메트릭 경로**: 설비 내부의 기능적 의미 계층을 반영합니다 (`Subsystem/Component/Signal`).
 - **데이터 계약 명세**: 각 메트릭은 데이터 타입, 엔지니어링 단위(`engUnit`), 허용 범위 및 유효성 검증 규칙을 공식 계약 문서로 관리해야 합니다.
-- **JSON 브리지 경로 정합성 (ADR-0004)**: `uns/{group}/{edge}/{metricPath}` 경로를 사용하여 원시 Sparkplug 메트릭 경로와 1:1 대칭을 엄격히 유지합니다 (경로 드리프트 금지).
+- **JSON 브리지 경로 정합성 (ADR-0004)**: 기존 `uns/{group}/{edge}/{metricPath}`에서 변경된 `uns/v1/{group}/{edge}/{device}/{metricPath}` 경로를 사용하여 원시 Sparkplug 메트릭 경로와 1:1 대칭을 유지합니다 (경로 드리프트 금지). `{device}` 계층은 항상 포함되며, 노드 단위 메트릭에는 `_node`를 사용합니다. 전체 출력 계약은 [`uns-json-bridge-contract.md`](uns-json-bridge-contract.md)에 정의되어 있으며, 현재 브리지 코드에는 아직 구현되어 있지 않습니다.
 
 ---
 
