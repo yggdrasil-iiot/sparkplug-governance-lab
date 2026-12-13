@@ -2,7 +2,7 @@
 
 > 상태: 초안 v1 (2026-12-13)
 >
-> ADR-0004의 governed Sparkplug→JSON 브리지가 발행할 출력 규격이다. 이 계약의 1차~7차 범위는 `JsonBridgeCore`에 구현되어 있다. 구현된 항목과 아직 구현하지 않은 항목은 §10을 참고한다. 영문 번역본은 [`uns-json-bridge-contract.en.md`](uns-json-bridge-contract.en.md)이다.
+> ADR-0004의 governed Sparkplug→JSON 브리지가 발행할 출력 규격이다. 이 계약의 1차~8차 범위는 `JsonBridgeCore`에 구현되어 있다. 구현된 항목과 아직 구현하지 않은 항목은 §10을 참고한다. 영문 번역본은 [`uns-json-bridge-contract.en.md`](uns-json-bridge-contract.en.md)이다.
 
 ## 1. 범위
 
@@ -78,7 +78,7 @@ Muninn README와 소스를 기준으로 정리한 전제이다.
 상태 토픽은 `uns/v1/{group}/{edge}/_status/state`이며 retained, QoS 1로 발행한다.
 
 ```json
-{"v":1,"profile":"governed","online":true,"ready":true,"generation":"E1@1765600000000","bdSeq":0,"definition":{"observedSha256":"9f2c…","allowed":["9f2c…","41ab…"],"result":"VERIFIED","ref":"line1-mixer","version":"2.27.0"},"counters":{"seqGaps":0,"rejectedSamples":0,"notInBirth":0}}
+{"v":1,"profile":"governed","online":true,"ready":true,"generation":"E1@1765600000000","bdSeq":0,"definition":{"observedSha256":"9f2c…","allowed":["9f2c…","41ab…"],"result":"VERIFIED","ref":"line1-mixer","version":"2.27.0"},"counters":{"seqGaps":0,"rejectedSamples":0,"notInBirth":0,"dataWithoutBirth":0}}
 ```
 
 `online`은 Sparkplug 연결 상태이고 `ready`는 데이터를 신뢰할 수 있는지 나타낸다. `ref`와 `version`은 설정에서 가져온다. 엣지가 인증서 NBIRTH를 기다리는 동안에는 `_status`에 `recovery` 객체(`since`: 브리지 시계 기준 대기 시작 시각의 에포크 밀리초, `overdue`: 기한 초과 여부)가 실린다. `recovery`가 없으면 인증서를 기다리지 않는 상태이다.
@@ -95,9 +95,9 @@ Muninn README와 소스를 기준으로 정리한 전제이다.
 | 짧은 재정렬 창 안의 `seq` 중복 또는 순서 바뀜 | 중복을 버리고 창 안에서 순서를 바로잡으며 255→0 순환을 처리한다. |
 | 창 이후에도 남는 `seq` 앞쪽 누락 | 영향받는 값을 `STALE`(`SEQ_GAP`)로 바꾸고 `seqGaps`를 올린다. 확인된 같은 세대 안에서는 뒤이은 샘플이 이름, 타입, 메타데이터 검사를 통과하면 그 메트릭이 `LIVE`로 복귀한다. Muninn은 주기마다 모든 멤버를 보내므로 다음 주기에 복구된다. |
 | `seq` 0 또는 초기화 의심(birth 유실 가능) | 세대가 불확실하다. 엣지를 `STALE`로 표시하고 `$sparkplug/certificates/#`를 재구독해 retained NBIRTH/DBIRTH를 받는다. 허용 digest 집합 안이면 새 세대를 열고, 밖이면 §6 규칙을 따른다. 정해진 시간 안에 복구되지 않으면 경보 수준을 높인다. |
-| 현재 세대 `bdSeq`와 같은 NDEATH | `_status.online=false`, `ready=false`로 바꾼다. 이 엣지의 값은 삭제하지 않고 마지막 값 그대로 `STALE`(`NDEATH`)로 재발행한다(Kafka egress의 STALE tombstone과 같은 방식, 네임스페이스 표준 §2.2). 다음 NBIRTH까지 DATA를 거부한다. |
+| 현재 세대 `bdSeq`와 같은 NDEATH | `_status.online=false`, `ready=false`로 바꾼다. 이 엣지의 값은 삭제하지 않고 마지막 값 그대로 `STALE`(`NDEATH`)로 재발행한다(Kafka egress의 STALE tombstone과 같은 방식, 네임스페이스 표준 §2.2). 다음 NBIRTH까지 DATA를 거부한다. 거부된 DATA는 `dataWithoutBirth`(§10.7)에 계수된다. |
 | 다른 `bdSeq`의 NDEATH | 이전 세대의 늦은 Will로 보고 무시한다. 재시작한 프로세스가 우연히 `bdSeq` 0을 다시 쓸 수 있다(한계). |
-| DDEATH | 그 디바이스만 `STALE`(`DDEATH`)로 표시하고 새 DBIRTH까지 DDATA를 거부한다. Muninn은 DDEATH를 보내지 않으며 `generic` 발행자용 규칙이다. |
+| DDEATH | 그 디바이스만 `STALE`(`DDEATH`)로 표시하고 새 DBIRTH까지 DDATA를 거부한다. 거부된 DATA는 `dataWithoutBirth`(§10.7)에 계수된다. Muninn은 DDEATH를 보내지 않으며 `generic` 발행자용 규칙이다. |
 | 새 birth에서 빠진 메트릭 또는 디바이스 | 토픽을 `STALE`로 표시한 뒤 정해진 시간이 지나면 빈 retained 메시지로 지운다. |
 | 브리지 재시작 | 1) 먼저 브리지가 발행한 `uns/v1/{group}/#`를 구독해 retained 토픽 목록을 파악한다. 2) 그 토픽들을 `STALE`(`BRIDGE_RESTART`)로 재발행한다. 3) `$sparkplug/certificates/#`에서 NBIRTH/DBIRTH를 받는다. 4) `seq` 기준은 인증서의 0이 아니라 첫 실시간 DATA에서 잡는다. |
 | 브로커 연결 끊김 | 재연결 후 브리지 재시작과 같이 처리한다. |
@@ -303,7 +303,7 @@ birth 없이 `seq`가 초기화되는 경우(시나리오 9)는 §10.2에서 다
 - **복구 종료**: 인증서 NBIRTH가 적용되거나, 실시간 NBIRTH가 오거나, 현재 세션의 NDEATH가 도착하면(엣지가 오프라인으로 확인되어 더 복구할 것이 없다) 대기가 끝난다. 다음 `_status`에서 `recovery`가 사라지며, `recovery`가 없는 `_status`는 인증서를 기다리지 않는 상태이다.
 - **대기 시간과 브리지 선택**: `recoveryMillis`는 `JsonBridgeCore`의 생성자 매개변수이다(기본값 30초, 양수여야 한다). `SparkplugToJsonBridge`는 기본값을 쓰거나 `recoveryMillis`를 받는 생성자를 쓸 수 있으며, 기존 타이머가 이미 `tick()`을 주기적으로 호출한다. `JsonBridgeMain`은 어느 위치에나 둘 수 있는 선택 옵션 `--recovery-millis=<n>`(양수 밀리초)으로 이 값을 지정한다(`JsonBridgeMain [--recovery-millis=<n>] <broker> <group> <bridgeId> [<profiles.json>]`). 잘못된 값이나 알 수 없는 `--` 옵션은 사용법 오류(종료 코드 2)이다. 계약은 경보 수준을 높인다는 점만 정하므로 `recovery {since, overdue}`의 이름과 형태, 30초 기본값, 추가 단계 없이 대기·초과 두 단계만 두는 점은 브리지의 선택이다. 기한이 지나도 브리지는 인증서 요청을 다시 보내지 않으며, 값은 기존 사유의 STALE 상태로 그대로 둔다.
 - **오프라인 엣지 제외**: 마지막으로 알려진 상태가 오프라인인 엣지는 복구를 시작하지 않는다. 브리지가 NDEATH를 받았거나 재시작 때 retained `_status`의 `online`이 `false`(JSON `false`이며 `null`이 아님)였고, 그 뒤 실시간 메시지가 오지 않은 경우이다. 이런 엣지에는 브리지 재시작(`JsonBridgeCore.restore`)이나 브로커 재연결(`JsonBridgeCore.reconnected`) 때 `recovery` 필드를 싣지 않으므로 경보도 발생하지 않는다. 인증서 NBIRTH는 NDEATH 뒤에도 남기 때문에 인증서만으로는 오프라인 상태가 풀리지 않는다. 첫 실시간 메시지(실시간 NBIRTH 또는 인증서 뒤 실시간 DATA)가 도착하면 오프라인 상태가 끝나고, 그다음 재연결부터는 다시 복구를 시작한다. retained `online`이 `null`이면 브리지가 상태를 몰랐던 것이므로 여전히 복구를 시작한다. retained `online` `false`를 마지막으로 알려진 오프라인 상태로 보는 점은 브리지의 선택이다.
-- **한계**: 마지막으로 알려진 상태가 오프라인인 엣지가 birth 없이 다시 DATA를 보내더라도 경보는 발생하지 않는다. 이 DATA는 기존 NDEATH 규칙대로 birth가 올 때까지 거부된다.
+- **birth 없는 DATA**: 마지막으로 알려진 상태가 오프라인인 엣지가 birth 없이 다시 DATA를 보내는 상황은 이제 보고된다. 이런 DATA는 기존 NDEATH 규칙대로 birth가 올 때까지 그대로 거부되지만 `counters.dataWithoutBirth`(§10.7)에 계수되고 `_status`가 재발행되며, DATA는 birth가 아니므로 `online`은 `false`로 남는다.
 
 수동 시계를 쓰는 `JsonBridgeRecoveryAlarmTest`(6개 테스트)를 추가해 브리지 테스트는 총 70개이며, `mvn test`는 이제 171개 테스트를 실행한다. 이 테스트는 실시간 세션에서 `recovery`가 없고 `tick()`이 아무것도 알리지 않는 경우, 초기화 의심 뒤 `since`가 실리고 `recoveryMillis` 1 ms 전에는 초과되지 않았다가 정확히 도달한 시점에 한 번만 초과를 알린 뒤 인증서 NBIRTH로 해제되는 경우를 검증한다. 또한 인증서 없는 재시작 뒤 기한 초과가 실시간 NBIRTH로 해제되어 `ready`가 `true`가 되는 경우, 재연결 뒤 제한 시간 안에 인증서가 도착해 초과되지 않는 경우, 복구 중 NDEATH가 대기를 끝내는 경우, 매개변수 검증도 다룬다. 변이 검증에서는 인증서 NBIRTH에서 복구를 끝내지 않으면 2개 테스트가 실패하고, 재시작과 재연결에서 복구를 시작하지 않으면 2개 테스트가 실패한다. 2026-12-14에는 Sparkplug Aware Extension이 없어 인증서가 오지 않는 eclipse-mosquitto 2.1.2 브로커에 엣지 `E1`의 retained LIVE `_status`와 LIVE 값을 두고 실동작을 확인했다. `JsonBridgeMain`이 시작되자 `_status`는 `online` `null`, `ready` `false`, `recovery.overdue` `false`로, 값은 STALE(`BRIDGE_RESTART`)로 다시 발행되었다. 30.07초 뒤에는 같은 `since`에 `recovery.overdue`가 `true`인 `_status`가 다시 발행되었다.
 
@@ -321,3 +321,14 @@ birth 없이 `seq`가 초기화되는 경우(시나리오 9)는 §10.2에서 다
 - **판정과 상태 표시**: 관측된 digest가 허용 집합에 있더라도 레지스트리 쌍이 더는 검증을 통과하지 못하면(바이트 변경, manifest 변경, 파일 누락) `MISMATCH`로 판정하고 `governed` 엣지는 §10.3과 같이 차단한다. `_status.definition`에는 `registry`(`VERIFIED` 또는 `FAILED`)가 추가되며, 재검증이 켜져 있고 관측된 digest가 허용 집합에 있을 때만 실린다. 롤아웃 중에는 각 digest를 자기 쌍과 대조한다. 쌍이 다시 검증을 통과하면 다음 판정은 `VERIFIED`가 된다. `registry` 필드 이름은 브리지의 선택이다.
 
 테스트는 `JsonBridgeQuarantineTest`에 11건을 추가해 브리지 테스트가 85건이 되었고, `JsonBridgeMainArgsTest`는 3건(`--quarantine`과 값이 붙은 플래그를 사용법 오류로 다루는 경우 포함)을 유지해 `mvn test`는 189건을 실행한다. 격리 테스트는 기본 꺼짐, 차단된 NBIRTH와 NDATA의 non-retained 발행 및 retained 값의 `STALE` 유지, 메타데이터 미검사 및 카운터 미변경, 디바이스 값의 DBIRTH 별칭 해석, `VERIFIED` 엣지와 `generic` 엣지의 미격리를 확인한다. 레지스트리 테스트는 정상 쌍 통과, 시작 후 기준 파일 변경 시 다음 birth 차단, manifest 누락과 대문자 digest 실패, 복구된 쌍의 `VERIFIED` 재통과, 재시작 시 재검증, 꺼짐 상태에서 `registry` 필드 부재, 설정 읽기 거부, 쌍 하나가 깨진 롤아웃을 확인한다. 변이 점검은 7건 모두 잡혔다(차단된 DATA 격리 제거 3건 실패, 격리에 메타데이터 검사 적용 2건, 레지스트리 검증 상시 통과 3건, 차단된 NBIRTH 격리 제거 2건, 격리 메시지 retained 발행 1건, 설정을 읽을 때의 쌍 검증 제거 1건, manifest 대소문자 무시 비교 1건). 2026-12-14 eclipse-mosquitto 2.1.2 브로커에서 `governed` 엣지 `E1`과 한 쌍의 `verifyRegistry` 설정으로 `JsonBridgeMain --quarantine`을 실시간 점검한 결과, 첫 NBIRTH에서 `_status`의 `result` `VERIFIED`, `registry` `VERIFIED`와 `LIVE` `Rpm` 값이 나왔다. 기준 파일을 덮어쓴 뒤 같은 정의 바이트로 보낸 다음 NBIRTH에서는 `result` `MISMATCH`, `registry` `FAILED`, `ready` `false`가 나왔고, retained `Rpm`은 이전 세대로 `STALE`(`DIGEST_MISMATCH`)를 재발행했으며, 새 NBIRTH 값과 다음 NDATA 값(`seq` 포함)은 `uns/v1/_quarantine/G1/E1/_node/Rpm`에 `QUARANTINED`로 발행되었다. 그 뒤 새 구독자는 retained `_bridge`, `_status`, `Rpm`만 받았고 `_quarantine` 아래에서는 아무것도 받지 않았다.
+
+### 10.7 birth 없는 DATA 계수 (8차 범위)
+
+8차 범위에서는 수락된 birth가 없어 거부되는 NDATA와 DDATA를 보고하도록 `JsonBridgeCore`를 변경하며, 거부 자체는 계약 §5 그대로 유지되어 값은 발행되지 않는다.
+
+- **계수 대상과 제외**: 브리지에 상태가 없는 엣지(birth를 본 적이 없고 retained 출력과 인증서도 없는 경우), 오프라인이면서 복구 중이 아닌 엣지(NDEATH 이후 또는 재시작 시 마지막으로 알려진 상태가 오프라인인 경우), DDEATH 이후 다음 DBIRTH 전까지의 디바이스에서 온 DATA를 계수한다. birth 없는 DBIRTH와 DDEATH, 그리고 복구 중인 엣지(재시작, 재연결 또는 초기화 의심 뒤 인증서 NBIRTH를 기다리는 상태)의 DATA는 계수하지 않는다. 복구 중인 상황은 복구 경보(§10.5)가 이미 보고하기 때문이다.
+- **보고와 발행 주기**: `_status.counters`에 `dataWithoutBirth`를 추가한다. 계수 대상 DATA가 올 때마다 1씩 늘어나며 `_status`는 엣지당 `STATUS_INTERVAL_MILLIS`(1초)에 최대 한 번 재발행된다. 직전 `_status` 발행 후 1초가 지나지 않았다면 보류되었다가 1초가 지난 뒤 `tick()`이 보류된 `_status`를 보낸다. 이 카운터는 다른 카운터와 마찬가지로 birth를 거쳐도 유지되며, 브리지 재시작 시 retained `_status`에서 복원된다.
+- **상태가 없는 엣지**: 상태가 없던 엣지에는 새 상태가 만들어지며, 이 엣지의 `_status`는 `online` `null`(birth 미수신), `ready` `false`, 설정된 프로필을 가진다. `online`이 `null`이므로 이후 브리지가 재시작되면 §10.5의 `null` 규칙에 따라 복구가 시작되고, 인증서가 없으면 기한 초과 상태가 된다.
+- **브리지 선택**: `dataWithoutBirth`라는 이름, 1초 주기, birth나 death가 아니라 DATA만 계수하는 기준, 그리고 `online`을 바꾸지 않는 동작(DATA는 birth가 아님)은 브리지 선택이다. Muninn 게이트 판정기(`scripts/check-json-bridge-muninn.py`)는 이제 네 카운터가 모두 `0`일 것을 기대한다.
+
+수동 시계를 쓰는 `JsonBridgeDataWithoutBirthTest`에 8개 테스트가 추가되어 브리지 테스트는 93개, `mvn test` 전체는 197개가 되었고, `JsonBridgeCoreTest`의 2개 테스트(시나리오 6과 birth 이전 DATA)는 이제 빈 결과 대신 값이 발행되지 않음을 검증한다. 테스트는 실시간 세션의 0 보고, NDEATH 이후 계수와 1초 뒤 `tick()`의 보류 `_status` 단일 발행 및 후속 메시지의 즉시·보류 처리, 다음 birth 시 카운터 유지와 DATA 재개, 모르는 엣지의 `online` `null` 및 `recovery` 없는 `_status` 생성, DDEATH 이후 DBIRTH 전까지 디바이스 계수, birth 없는 DBIRTH·DDEATH 미계수, 복구 중(재시작·초기화 의심) 미계수, 오프라인 엣지 재시작 시 카운터 복원과 계수 지속을 다룬다. 변이 점검에서는 9개 변이가 모두 잡혔다(오프라인 엣지 미계수 3건 실패, 모르는 엣지 미계수 2건, 주기 제한 제거 4건, `tick()` 보류 `_status` 제거 1건, 복구 중 계수 1건, DDEATH 이후 디바이스 미계수 1건, birth 시 카운터 미유지 1건, 재시작 시 카운터 미복원 1건, birth·death 포함 계수 1건). 2026-12-14 eclipse-mosquitto 2.1.2와 `JsonBridgeMain`(generic)으로 진행한 실시간 확인에서는 `E1`이 NBIRTH, NDATA, NDEATH를 보낸 뒤 추가 NDATA 3건이 모두 거부되고 `_status`가 `dataWithoutBirth` 1, 2, 3과 `online` `false`로 재발행되었으며(발행기가 메시지마다 새 프로세스를 띄워 간격이 1초를 넘겼다), 브리지가 처음 본 엣지 `E2`의 NDATA 1건은 `online` `null`, `dataWithoutBirth` 1인 `E2` `_status`를 만들었다. 두 번째 실행에서 브리지를 `--recovery-millis=3000`으로 재시작하자 `E1`은 `recovery` 없이 카운터(2)를 복원해 다음 NDATA에서 3이 되었고, `E2`는 `recovery`가 시작되어 3초 뒤 기한 초과가 되었다.
