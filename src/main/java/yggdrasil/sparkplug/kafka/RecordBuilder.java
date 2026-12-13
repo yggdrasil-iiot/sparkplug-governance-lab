@@ -10,7 +10,8 @@ import yggdrasil.sparkplug.schema.Violation;
 
 /**
  * Pure orchestration: maps resolved metrics to ISA-95 Kafka topics/keys and routes by contract conformance.
- * Conforming → main compacted topic (key = metric identity); violation → DLQ topic.
+ * Conforming → main compacted topic (key = metric identity); violation → DLQ topic, keyed by the source topic and
+ * the metric identity ({@link TopicMapper#dlqKey}) so records of different cells stay apart.
  * contract == null → pass-through (no validation).
  */
 public final class RecordBuilder {
@@ -44,7 +45,7 @@ public final class RecordBuilder {
             String key = mapper.recordKey(addr, m.name());
             out.add(c.ok()
                     ? new Emission(mainTopic, key, rec, false, List.of())
-                    : new Emission(dlqTopic, key, rec, true, c.violations()));
+                    : new Emission(dlqTopic, mapper.dlqKey(addr, m.name()), rec, true, c.violations()));
         }
         return out;
     }
