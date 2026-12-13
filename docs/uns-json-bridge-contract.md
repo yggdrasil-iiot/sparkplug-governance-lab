@@ -2,7 +2,7 @@
 
 > 상태: 초안 v1 (2026-12-13)
 >
-> ADR-0004의 governed Sparkplug→JSON 브리지가 발행할 출력 규격이다. 이 계약의 1차~8차 범위는 `JsonBridgeCore`에 구현되어 있다. 구현된 항목과 아직 구현하지 않은 항목은 §10을 참고한다. 영문 번역본은 [`uns-json-bridge-contract.en.md`](uns-json-bridge-contract.en.md)이다.
+> ADR-0004의 governed Sparkplug→JSON 브리지가 발행할 출력 규격이다. 이 계약의 1차~9차 범위는 `JsonBridgeCore`에 구현되어 있다. 구현된 항목과 아직 구현하지 않은 항목은 §10을 참고한다. 영문 번역본은 [`uns-json-bridge-contract.en.md`](uns-json-bridge-contract.en.md)이다.
 
 ## 1. 범위
 
@@ -211,7 +211,7 @@ Aware 인증서 활용(2026-12-13 실측, ADR-0002 §3.1):
 - NDEATH가 수락되면 종료된 세션에 속한 대기 메시지는 모두 폐기한다.
 - `seq`가 없는 메시지는 순서를 매길 수 없으므로 도착한 대로 적용한다.
 
-재정렬 창 기준은 Sparkplug 규격에서 가져온 값이 아니라 브리지의 선택이다. 누락 뒤에 대기하는 메시지가 16개를 넘거나, 가장 오래된 대기 메시지의 대기 시간이 500 ms에 이르면 누락을 선언한다. 두 값은 모두 `JsonBridgeCore` 생성자 매개변수이며, 메시지 개수 한도는 절반 범위 안에 머물도록 1..127이어야 한다. `SparkplugToJsonBridge`는 100 ms마다 타이머로 `JsonBridgeCore.tick()`을 호출하므로 엣지 송신이 멈춰도 누락이 선언된다.
+재정렬 창 기준은 Sparkplug 규격에서 가져온 값이 아니라 브리지의 선택이다. 기본값 기준으로 누락 뒤에 대기하는 메시지가 16개를 넘거나, 가장 오래된 대기 메시지의 대기 시간이 500 ms에 이르면 누락을 선언한다. 두 값은 `JsonBridgeCore.Settings`(`windowMessages`, `windowMillis`)로 설정하고 실행 인자 `--window-messages=<n>`과 `--window-millis=<n>`으로 바꿀 수 있다(§10.8). 메시지 개수 한도는 절반 범위 안에 머물도록 1..127이어야 하고, `windowMillis`는 양수여야 한다. `SparkplugToJsonBridge`는 `windowMillis / 5`(최소 10 ms, 기본값 기준 100 ms)마다 타이머로 `JsonBridgeCore.tick()`을 호출하므로 엣지 송신이 멈춰도 누락이 선언된다.
 
 birth 없이 `seq`가 초기화되는 경우(시나리오 9)는 §10.2에서 다룬다.
 
@@ -289,7 +289,7 @@ birth 없이 `seq`가 초기화되는 경우(시나리오 9)는 §10.2에서 다
 - **사라짐 표시 (1) DBIRTH 누락**: 디바이스의 DBIRTH가 선언하지 않은 그 디바이스의 모든 값 토픽을 브리지는 즉시 STALE(`NOT_IN_BIRTH`)로 다시 발행하고 사라진 상태로 표시한다. 브리지는 같은 세대 안의 디바이스 rebirth에도 이 규칙을 적용한다.
 - **사라짐 표시 (2) 새 세대 후보**: 새 세대가 열리면(실시간 NBIRTH 또는 새 세대를 여는 인증서 NBIRTH), 브리지는 이전 세대의 모든 값 토픽을 후보로 둔다. 새 세대의 어떤 birth도 선언하지 않고 `vanishMillis` 안에 샘플도 갱신하지 않은 후보는 `tick()`이 STALE(`NOT_IN_BIRTH`)로 다시 발행하고 사라진 상태로 표시한다. NBIRTH가 값을 선언하지 않는 Muninn(§2)에서는 NDATA가 토픽을 갱신하므로 토픽이 STALE이 되지 않는다. 이 규칙은 새 세대에서 DBIRTH를 받지 못한 디바이스도 다룬다.
 - **사라진 토픽 정리**: 브리지는 토픽을 사라진 상태로 표시한 뒤 `vanishMillis`가 지나면 빈 retained 메시지를 발행해 그 토픽을 지운다. 그 전에 샘플이 토픽을 다시 LIVE로 되돌리면 브리지는 그 토픽을 지우지 않는다.
-- **대기 시간 선택**: 대기 시간 `vanishMillis`는 브리지의 선택 사항이며 `JsonBridgeCore`의 생성자 매개변수이다(기본값 60초, 양수여야 한다). `SparkplugToJsonBridge`는 기본값을 사용한다.
+- **대기 시간 선택**: 대기 시간 `vanishMillis`는 브리지의 선택 사항이며 `SparkplugToJsonBridge`가 받는 `JsonBridgeCore.Settings`(`vanishMillis`)와 실행 인자 `--vanish-millis=<n>`으로 설정한다(§10.8; 기본값 60초, 양수여야 한다).
 - **오프라인·복구·차단 중 보류**: 엣지가 오프라인(NDEATH 이후), 복구 중(인증서, 실시간 DATA 대기), 차단 상태(`DIGEST_MISMATCH`)일 때 브리지는 어떤 토픽도 사라진 상태로 표시하지 않는다. 값 자체가 이미 STALE인 이유를 알려 주기 때문이다. 다만 브리지는 이미 표시한 토픽은 대기 시간이 끝나면 그대로 지운다.
 
 수동 시계를 쓰는 `JsonBridgeVanishTest`(8개 테스트)를 추가해 브리지 테스트는 총 64개이다. 이 테스트는 새 DBIRTH에서 빠진 메트릭(표시 후 한 번만 지움), 제때 샘플이 갱신하지 않은 이전 세대 메트릭, 다시 돌아온 사라진 메트릭(지우지 않음), 새 세대에 DBIRTH가 없는 디바이스, 메트릭을 선언한 NBIRTH(유지), 오프라인 엣지, 차단 상태 엣지, 매개변수 검사를 다룬다. 변이 검사에서는 DBIRTH 규칙을 빼면 1개, 복귀 처리를 빼면 1개, 오프라인이나 차단 중에 표시하게 두면 2개, 확인된 후보 제거를 빼면 3개 테스트가 실패한다. 임시 HiveMQ CE 브로커에서 일반 MQTT 클라이언트가 코어 출력을 발행하고 대기 시간을 1초로 둔 실제 동작 확인에서는 `Level`이 빠진 DBIRTH 뒤에 새 구독자가 `Level`을 STALE(`NOT_IN_BIRTH`) retained 메시지로 받았고, 대기 시간이 지난 뒤 코어가 내보낸 빈 retained 메시지를 발행하자 새 구독자는 더 이상 `Level`을 받지 않았으며 `Temp`와 `_status`는 남아 있었다.
@@ -332,3 +332,13 @@ birth 없이 `seq`가 초기화되는 경우(시나리오 9)는 §10.2에서 다
 - **브리지 선택**: `dataWithoutBirth`라는 이름, 1초 주기, birth나 death가 아니라 DATA만 계수하는 기준, 그리고 `online`을 바꾸지 않는 동작(DATA는 birth가 아님)은 브리지 선택이다. Muninn 게이트 판정기(`scripts/check-json-bridge-muninn.py`)는 이제 네 카운터가 모두 `0`일 것을 기대한다.
 
 수동 시계를 쓰는 `JsonBridgeDataWithoutBirthTest`에 8개 테스트가 추가되어 브리지 테스트는 93개, `mvn test` 전체는 197개가 되었고, `JsonBridgeCoreTest`의 2개 테스트(시나리오 6과 birth 이전 DATA)는 이제 빈 결과 대신 값이 발행되지 않음을 검증한다. 테스트는 실시간 세션의 0 보고, NDEATH 이후 계수와 1초 뒤 `tick()`의 보류 `_status` 단일 발행 및 후속 메시지의 즉시·보류 처리, 다음 birth 시 카운터 유지와 DATA 재개, 모르는 엣지의 `online` `null` 및 `recovery` 없는 `_status` 생성, DDEATH 이후 DBIRTH 전까지 디바이스 계수, birth 없는 DBIRTH·DDEATH 미계수, 복구 중(재시작·초기화 의심) 미계수, 오프라인 엣지 재시작 시 카운터 복원과 계수 지속을 다룬다. 변이 점검에서는 9개 변이가 모두 잡혔다(오프라인 엣지 미계수 3건 실패, 모르는 엣지 미계수 2건, 주기 제한 제거 4건, `tick()` 보류 `_status` 제거 1건, 복구 중 계수 1건, DDEATH 이후 디바이스 미계수 1건, birth 시 카운터 미유지 1건, 재시작 시 카운터 미복원 1건, birth·death 포함 계수 1건). 2026-12-14 eclipse-mosquitto 2.1.2와 `JsonBridgeMain`(generic)으로 진행한 실시간 확인에서는 `E1`이 NBIRTH, NDATA, NDEATH를 보낸 뒤 추가 NDATA 3건이 모두 거부되고 `_status`가 `dataWithoutBirth` 1, 2, 3과 `online` `false`로 재발행되었으며(발행기가 메시지마다 새 프로세스를 띄워 간격이 1초를 넘겼다), 브리지가 처음 본 엣지 `E2`의 NDATA 1건은 `online` `null`, `dataWithoutBirth` 1인 `E2` `_status`를 만들었다. 두 번째 실행에서 브리지를 `--recovery-millis=3000`으로 재시작하자 `E1`은 `recovery` 없이 카운터(2)를 복원해 다음 NDATA에서 3이 되었고, `E2`는 `recovery`가 시작되어 3초 뒤 기한 초과가 되었다.
+
+### 10.8 대기 시간 실행 인자 (9차 범위)
+
+9차 범위에서는 `JsonBridgeMain`에 재정렬 창과 사라진 메트릭 대기 시간을 설정하는 실행 인자 세 가지를 추가한다.
+
+- **옵션과 사용법**: `--window-messages=<n>`(재정렬 창 메시지 개수 한도, 1..127, 기본 16), `--window-millis=<n>`(재정렬 창 대기 시간, 기본 500 ms), `--vanish-millis=<n>`(사라진 메트릭 대기 시간, 기본 60초)을 받는다. `--recovery-millis=<n>`과 `--quarantine`까지 합친 전체 사용법은 `JsonBridgeMain [--window-messages=<n>] [--window-millis=<n>] [--vanish-millis=<n>] [--recovery-millis=<n>] [--quarantine] <broker> <group> <bridgeId> [<profiles.json>]`이다.
+- **인자 규칙과 설정**: 옵션은 어느 위치에나 둘 수 있으며 각 값은 양의 정수여야 한다. `--window-messages`가 127을 넘거나 int 범위를 벗어나면 인자 오류이며, `=<value>`가 없거나 숫자가 아니거나 알 수 없는 `--` 옵션이 들어와도 인자 오류로 처리해 종료 코드 2를 반환한다. `JsonBridgeCore.Settings`에는 `withWindowMessages`, `withWindowMillis`, `withVanishMillis`를 추가한다.
+- **시작 로그와 게이트**: 시작 로그 한 줄에 재정렬 창 메시지 개수와 밀리초, 사라진 메트릭 대기 시간, 복구 대기 시간, 격리 설정을 모두 출력한다. 게이트는 옵션을 넘기지 않으므로 기본값으로 실행된다.
+
+`JsonBridgeMainArgsTest`는 세 옵션(경계값 1과 127 포함)을 검증하는 테스트 1건과 추가 인자 오류 사례가 늘면서 3건에서 4건으로 증가했고, `mvn test`는 197건에서 198건이 되었으며 브리지 테스트는 93건으로 유지된다. 로컬에서 패키지와 CLI 테스트 97건이 통과했다. 변이 점검에서는 변이 3건이 각각 잡혔다(`--vanish-millis` 무시 시 1건 실패, 범위 초과 오류를 인자 오류로 바꾸지 않을 때 1건 실패, `--window-messages`의 int 오버플로를 잡지 않을 때 1건 실패). 2026-12-14에 eclipse-mosquitto 2.1.2 환경에서 위치 인자와 옵션을 섞어 `JsonBridgeMain --vanish-millis=2000 ... --window-millis=200 ... --window-messages=8`로 실행한 실시간 확인에서 시작 로그에 "window 8 messages / 200 ms, vanish 2000 ms, recovery 30000 ms, quarantine off"가 출력되었다. `Rpm`을 뺀 rebirth 뒤 `Rpm`은 새 birth 후 약 2.0초 시점에 STALE(`NOT_IN_BIRTH`)로 다시 발행되었고 2.04초 뒤에 지워졌다. 건너뛴 `seq`는 `SEQ_GAP`으로 선언된 뒤 대기 메시지가 적용되었으나, 도착 시각을 기록하지 않아 200 ms 창 자체는 실시간으로 측정하지 못했고 창 동작은 단위 테스트가 다룬다.
