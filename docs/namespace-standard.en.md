@@ -18,7 +18,11 @@ Sparkplug's fixed 4 levels `spBv1.0/{group}/{msgtype}/{edge}[/{device}]` vs ISA-
   - `device_id` = the physical equipment (e.g. `Press01`)
   - Structure below the device goes into the **metric path** (e.g. `Hydraulics/Pump/Pressure`).
 - **Trade-off (stated):** group_id encoding is not a clean native hierarchy → **partial wildcards are impossible** (no "subscribe to a whole Area"). Cross-cutting analytical queries are served by the JSON bridge (`uns/`, ADR-0004) or consumer-side indexing instead.
-- The separator (`:`) is reserved inside identifiers — forbidden character in §3 naming.
+- The hierarchy separator (`:`) is allowed in `group_id`, `edge_node_id`, and `device_id` to delimit levels only — it is forbidden inside a single level name (§3).
+- Both hierarchy encodings are recognised:
+  - **(A) Group and edge hierarchy**: encodes the upper ISA-95 hierarchy in `group_id` (`{Enterprise}:{Site}:{Area}`) and `edge_node_id` (`{Line}:{Cell-or-Gateway}`) joined by `:`.
+  - **(B) Device ID hierarchy (Muninn)**: the governed Sparkplug feed encodes the equipment hierarchy in `device_id` as the `equipmentInstanceId`s from the hierarchy root to the instance joined by `:` (e.g., `synthetic-site:record-line-a`), the form UMH's Sparkplug B input reads as a location path (colons become the dots of `location_path`).
+- Each namespace states which encoding it uses; consumers must not assume the other.
 - **OPC UA sources (ADR-0010):** when normalizing an OPC UA browse hierarchy (server-local `ns=` indices) into ISA-95 UNS paths, same-named BrowseNames differing only in namespace collide in the flat metric space → disambiguation required. NodeId→alias follows §6 + the ADR-0010 convention (flattening order `alias = i+1`; multi-server namespacing out of scope).
 
 ### 2.1 Kafka egress mapping (extending across the IT boundary, ADR-0009)
@@ -34,14 +38,15 @@ When the UNS crosses into IT analytics (Kafka), the same ISA-95 mapping extends 
 
 - `group_id` / `edge_node_id` / `device_id` are **globally unique**; a central **registry** issues them and tracks ownership.
 - The derived **MQTT client-id is unique too** (= the `edge-{group}-{edge}` convention). A collision causes takeover → NDEATH storms.
-- Allowed: `[A-Za-z0-9_-]`, hierarchy separator `:` (group only). Whitespace, MQTT wildcards (`+`, `#`), and `/` are forbidden.
+- Allowed: `[A-Za-z0-9_-]` within each level name; `:` is allowed only as the hierarchy separator in `group_id`, `edge_node_id`, and `device_id`. Whitespace, `/`, and MQTT wildcards (`+`, `#`) are forbidden.
+- Reserved `device_id`s: device IDs starting with `_` are reserved for the JSON bridge (`_node`, `_status`); the registry must not issue them.
 - Operate **flap detection/alerting** on the broker (frequent reconnects).
 
 ## 4. Metric naming & data contracts
 
 - Metric path = the semantic hierarchy inside the equipment (`Subsystem/Component/Signal`).
 - Each metric: datatype, engineering unit (properties), and range documented as a data contract.
-- The bridge's JSON path (ADR-0004) = `uns/{group}/{edge}/{metricPath}` — kept 1:1 with the Sparkplug metric path (no drift).
+- The bridge's JSON path (ADR-0004) changes from `uns/{group}/{edge}/{metricPath}` to `uns/v1/{group}/{edge}/{device}/{metricPath}` — kept 1:1 with the Sparkplug metric path (no drift). The `{device}` level is always present; node-level metrics use `_node`. The full output contract is in [`uns-json-bridge-contract.en.md`](uns-json-bridge-contract.en.md) (not yet implemented in the current bridge code).
 
 ## 5. UDT (Template) schema governance & versioning (ADR-0005/0007)
 
