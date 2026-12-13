@@ -2,7 +2,7 @@
 
 > Status: draft v1 (2026-12-13)
 >
-> Output specification to be published by the governed Sparkplug→JSON bridge in ADR-0004. The first, second, and third slices of this contract are implemented in `JsonBridgeCore`. See §10 for what is implemented and what is not yet implemented. *(Original Korean: [uns-json-bridge-contract.md](uns-json-bridge-contract.md))*
+> Output specification to be published by the governed Sparkplug→JSON bridge in ADR-0004. The first to fourth slices of this contract are implemented in `JsonBridgeCore`. See §10 for what is implemented and what is not yet implemented. *(Original Korean: [uns-json-bridge-contract.md](uns-json-bridge-contract.md))*
 
 ## 1. Scope
 
@@ -185,14 +185,12 @@ The first slice of this contract is now implemented in the pure core `JsonBridge
 - Reporting the SHA-256 of `governed_definition`
 
 **Not implemented yet**
-- Input profiles (every edge runs as `generic`, so `_status.definition.result` is `UNCONFIGURED` or `MISSING` and nothing is blocked; `rejectedSamples` and `notInBirth` stay 0)
-- Digest judgement against an allowed set
 - Clearing metrics or devices that vanish from a new birth (values of an earlier generation stay until overwritten; consumers compare `generation`)
 
 **Deviation**
 - When an NBIRTH carries no payload timestamp, the generation becomes `{edge}@untimed-{n}` with a bridge-local counter.
 
-Unit tests `JsonBridgeCoreTest` and `JsonValuesTest` (21 tests) send every payload through the Tahu encoder and decoder, covering §8 scenarios 1, 4, 5, 6, 14, 20, and 21. Scenario 13 is covered by a unit test of the status topic and payload and was also checked on a live HiveMQ CE broker: after a graceful close and after a killed process, a new subscriber receives a retained `{"v":1,"online":false}`. Scenarios 2 and 18 are covered only with synthetic input (metadata passed through unchanged; missing fields omitted). Scenarios 7 and 8 are covered in §10.1, and scenarios 9 to 12 in §10.2. The other scenarios are not implemented.
+Unit tests `JsonBridgeCoreTest` and `JsonValuesTest` (21 tests) send every payload through the Tahu encoder and decoder, covering §8 scenarios 1, 4, 5, 6, 14, 20, and 21. Scenario 13 is covered by a unit test of the status topic and payload and was also checked on a live HiveMQ CE broker: after a graceful close and after a killed process, a new subscriber receives a retained `{"v":1,"online":false}`. Scenarios 2 and 18 are covered only with synthetic input (metadata passed through unchanged; missing fields omitted). Scenarios 7 and 8 are covered in §10.1, scenarios 9 to 12 in §10.2, and scenarios 15 to 18 in §10.3. The other scenarios are not implemented.
 
 ### 10.1 `seq` ordering (second slice)
 
@@ -250,3 +248,31 @@ The third slice adds recovery from aware certificates to `JsonBridgeCore` and `S
 - Measured on the live broker: with a fresh bridge, the aware extension's certificate NBIRTH arrived before the live NBIRTH, so one `_status` with `online` `null` appears before the live NBIRTH's `_status`.
 
 `JsonBridgeRecoveryTest` adds 12 tests, bringing the bridge suite to 45 tests in total. They cover scenario 9 (suspicion, new generation from a newer certificate, same generation kept, reordering and wrap unaffected, and live NBIRTH ending recovery), scenario 10 (restart output, DATA rejected before the certificate, alias restored from the DBIRTH certificate, and baseline from the first live DATA), scenario 11 (older DBIRTH certificate discarded and equal timestamp valid), scenario 12 (certificate does not make the edge online), reconnect, and certificates ignored outside recovery. In a mutation check, switching off reset suspicion fails 3 tests, removing the DBIRTH timestamp rule fails 1, not holding values STALE after a certificate fails 1, and having restart mark already STALE values fails 1. On a temporary HiveMQ CE broker with the Sparkplug Aware Extension 4.33.4, a live check verified three cases: in scenario 10, a second bridge instance republished the first instance's retained values as STALE (`BRIDGE_RESTART`), took the generation from the certificate with `online` `null`, and resolved an alias-only DDATA through the DBIRTH certificate to LIVE `seq` 3; in scenario 9, after `seq` 40 the edge sent `seq` 0, the bridge published `seqGaps` 1 and STALE (`SEQ_GAP`) values, subscribed to the edge's certificates again, kept the generation, and published `seq` 1 and 2 as LIVE; and on reconnect after a broker container restart, the STALE (`BRIDGE_RESTART`) output waited in the backlog until the publishing client reconnected, and the next live DATA brought the value back to LIVE.
+
+### 10.3 Input profiles and digest judgement (fourth slice)
+
+The fourth slice adds input profiles and digest judgement to `JsonBridgeCore` (scenarios 15 to 18).
+
+**Configuration**
+- The bridge fixes an `EdgeProfile` (`governed` or `generic`, allowed digest set, `ref`, `version`) per edge in configuration; an unlisted edge runs as `generic`.
+- `SparkplugToJsonBridge` takes the profiles in a constructor.
+- `EdgeProfile.load` reads a configuration file in the form `{"edges": {"<edge>": {"profile", "allowed", "manifests", "ref", "version"}}}`. Each listed `manifest.json` (path relative to the configuration file, using the same registry Muninn verifies against) adds its `contentSha256` to the allowed digest set, and the first `manifest.json` supplies `ref` and `version` when the entry leaves them out.
+- The bridge compares digests in lower case.
+
+**Judgement and blocking**
+- The bridge judges the digest on every NBIRTH, certificate NBIRTH, and restart: `MISSING` without a definition, `UNCONFIGURED` without an allowed digest set, and otherwise `VERIFIED` or `MISMATCH`. `_status.profile` and `_status.definition` (observed digest, allowed digest set, result, `ref`, `version`) show the judgement.
+- When a `governed` edge is not judged `VERIFIED` (including `MISSING` and `UNCONFIGURED`), the bridge blocks the generation's new values (DATA still consumes its `seq`), sets `ready` to `false`, and republishes the edge's earlier values as `STALE` (`DIGEST_MISMATCH`) with their original `definitionSha256` and generation.
+- After a restart, the bridge judges the certificate NBIRTH against the current configuration, so a changed allowed digest set blocks the edge in the same way.
+- For a `generic` edge, the bridge records the result and blocks nothing; it omits missing fields and does not fabricate `Quality` 192.
+
+**`governed` sample checks**
+- `governed` samples (DBIRTH and DATA values) require `Quality` as `Int32` with value 192, 0, or 500 and `ua_statuscode` as `UInt32`. Otherwise the bridge rejects the sample, increments `rejectedSamples`, and, if the topic's last value was `LIVE`, republishes it as `STALE` (`MISSING_METADATA`). A later valid sample returns the topic to `LIVE`.
+- For `governed` DATA whose name and type are declared neither in a birth of this generation (DBIRTH per device, NBIRTH for `_node`) nor as a member of the `VERIFIED` definition, the bridge rejects the sample and increments `notInBirth`. The bridge reads definition members (name and type) from the NBIRTH definition JSON and compares types using the Tahu type name, matching Muninn's egress check. A type that differs from the declared one counts as not declared.
+- Whenever a counter changes, the bridge publishes `_status` before the values of that message. The `rejectedSamples` and `notInBirth` counters carry over to the next NBIRTH and through a restart.
+
+**Bridge choices and unimplemented items**
+- Bridge choice: blocking a `governed` edge republishes all values of the edge as `STALE` (`DIGEST_MISMATCH`), including ones already `STALE`, because the edge is online again and keeping an older NDEATH reason would mislead.
+- Bridge choice: the bridge also uses `DIGEST_MISMATCH` for `MISSING` and `UNCONFIGURED` because the contract defines no separate reason for them.
+- Not implemented: re-verifying the definition bytes against a mounted registry (optional in §6) and the optional quarantine topic `uns/v1/_quarantine/...`.
+
+`JsonBridgeProfileTest` adds 11 tests, bringing the bridge suite to 56 tests in total. They cover scenario 15 (digest outside the set, `governed` without a set, NBIRTH without a definition, restart with a new set), scenario 16 (rollout with both digests, no `DIGEST_MISMATCH`, new member published), scenario 17 (sample without `Quality`, malformed `Quality`, missing `ua_statuscode`), `notInBirth` (unknown name, member with another type, name declared by DBIRTH), scenario 18 (`generic` publisher), and the configuration file with a manifest. In a mutation check, switching blocking off causes 4 tests to fail, switching the metadata check off causes 2 to fail, switching the `notInBirth` check off causes 1 to fail, and judging every digest as `VERIFIED` causes 3 to fail. A live check ran against a temporary HiveMQ CE broker with profiles loaded from a configuration file whose allowed digest set came from a `manifest.json`: an NBIRTH with the allowed definition produced `VERIFIED` and a `LIVE` value with `quality` 192; a sample without `Quality` raised `rejectedSamples` to 1 and republished the value as `STALE` (`MISSING_METADATA`); a rebirth with another definition produced `MISMATCH`, `ready` `false`, and the earlier value republished as `STALE` (`DIGEST_MISMATCH`) with its original digest, and the next sample was not published.

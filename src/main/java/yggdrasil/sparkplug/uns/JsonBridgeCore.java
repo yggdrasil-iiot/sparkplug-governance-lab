@@ -13,6 +13,7 @@ import java.util.Set;
 import java.util.function.LongSupplier;
 
 import org.eclipse.tahu.message.model.Metric;
+import org.eclipse.tahu.message.model.PropertyDataType;
 import org.eclipse.tahu.message.model.PropertySet;
 import org.eclipse.tahu.message.model.PropertyValue;
 import org.eclipse.tahu.message.model.SparkplugBPayload;
@@ -41,10 +42,13 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
  *       generation comes back from the certificate NBIRTH, DBIRTH certificates older than it are discarded,
  *       {@code online} stays unconfirmed and values stay STALE until live traffic arrives;</li>
  *   <li>control and definition metrics, historical values and v1-unsupported types are not published;</li>
- *   <li>the SHA-256 of {@code governed_definition} is reported, but every edge runs as the {@code generic} profile:
- *       no allowed digest set, nothing is blocked.</li>
+ *   <li>input profiles from configuration ({@link EdgeProfile}, {@code generic} by default) and digest judgement of
+ *       {@code governed_definition} against the allowed set: a {@code governed} edge whose definition is not
+ *       VERIFIED has its new values blocked and its earlier values republished STALE ({@code DIGEST_MISMATCH});
+ *       {@code governed} samples need valid {@code Quality} and {@code ua_statuscode} ({@code MISSING_METADATA},
+ *       {@code rejectedSamples}) and a name and type declared in a birth or in the definition ({@code notInBirth}).</li>
  * </ul>
- * Not yet implemented: digest judgement, governed profiles, and clearing metrics that vanish from a new birth.
+ * Not yet implemented: clearing metrics that vanish from a new birth, and the optional quarantine topic.
  * The caller publishes the returned messages in order ({@code _status} comes before values), calls
  * {@link #tick()} periodically so a gap is declared even when the edge goes quiet, and subscribes again to the
  * filters {@link #drainCertificateRequests()} returns so the broker resends the retained certificates.
@@ -68,17 +72,28 @@ public final class JsonBridgeCore {
     private final Map<String, EdgeState> edges = new HashMap<>();
     private long untimedBirths;
     private final Set<String> certificateRequests = new java.util.LinkedHashSet<>();
+    private final Map<String, EdgeProfile> profiles;
 
     public JsonBridgeCore(String group) {
-        this(group, System::currentTimeMillis, DEFAULT_WINDOW_MESSAGES, DEFAULT_WINDOW_MILLIS);
+        this(group, Map.of());
+    }
+
+    /** @param profiles input profile per edge; an edge not listed runs as {@code generic} */
+    public JsonBridgeCore(String group, Map<String, EdgeProfile> profiles) {
+        this(group, System::currentTimeMillis, DEFAULT_WINDOW_MESSAGES, DEFAULT_WINDOW_MILLIS, profiles);
+    }
+
+    public JsonBridgeCore(String group, LongSupplier clock, int windowMessages, long windowMillis) {
+        this(group, clock, windowMessages, windowMillis, Map.of());
     }
 
     /**
      * @param windowMessages a gap is declared when more than this many messages wait behind it
      * @param windowMillis   a gap is declared when the oldest waiting message has waited this long
      */
-    public JsonBridgeCore(String group, LongSupplier clock, int windowMessages, long windowMillis) {
+    public JsonBridgeCore(String group, LongSupplier clock, int windowMessages, long windowMillis, Map<String, EdgeProfile> profiles) {
         if (windowMessages < 1 || windowMessages > 127) throw new IllegalArgumentException("windowMessages must be 1..127");
+        this.profiles = Map.copyOf(profiles);
         this.group = group;
         this.clock = clock;
         this.windowMessages = windowMessages;
@@ -151,6 +166,9 @@ public final class JsonBridgeCore {
                 if (n.hasNonNull("bdSeq")) s.bdSeq = n.get("bdSeq").asLong();
                 if (n.path("definition").hasNonNull("observedSha256")) s.definitionSha256 = n.path("definition").get("observedSha256").asText();
                 s.seqGaps = n.path("counters").path("seqGaps").asLong();
+                s.rejectedSamples = n.path("counters").path("rejectedSamples").asLong();
+                s.notInBirth = n.path("counters").path("notInBirth").asLong();
+                judge(p[0], s, null);   // members come with the certificate NBIRTH
             } else {
                 valuesByEdge.computeIfAbsent(p[0], k -> new ArrayList<>()).add(Map.entry(e.getKey(), (ObjectNode) n));
             }
@@ -310,18 +328,25 @@ public final class JsonBridgeCore {
             s.definitionSha256 = null;
             s.aliases.clear();
             s.deadDevices.clear();
+            s.declared.clear();
             for (Metric m : payload.getMetrics()) {
                 if ("bdSeq".equals(m.getName()) && m.getValue() instanceof Number) s.bdSeq = ((Number) m.getValue()).longValue();
-                if (GOVERNED_DEFINITION.equals(m.getName())) s.definitionSha256 = sha256(m.getValue());
             }
         }
+        Object definition = definition(payload);
+        s.definitionSha256 = definition == null ? null : sha256(definition);
+        boolean wasBlocked = s.blocked;
+        judge(edge, s, definition);
         s.online = true;
         s.awaitingCertificate = false;
         s.awaitingData = true;
         s.expectedSeq = -1;
         s.certNbirth = payload;
         applyCertificateDbirths(s);
-        return List.of(status(edge, s));
+        List<Publication> out = new ArrayList<>();
+        out.add(status(edge, s));
+        if (s.blocked && !wasBlocked) out.addAll(stale(s, null, "DIGEST_MISMATCH", false));
+        return out;
     }
 
     /** Applies the DBIRTH certificates held for an edge once its certificate NBIRTH is known. */
@@ -337,8 +362,11 @@ public final class JsonBridgeCore {
             }
             s.deadDevices.remove(device);
             s.aliases.keySet().removeIf(k -> k.startsWith(device + "#"));
+            Map<String, String> declared = s.declared.computeIfAbsent(device, k -> new HashMap<>());
+            declared.clear();
             for (Metric m : e.getValue().getMetrics()) {
                 if (m.getAlias() != null && m.getName() != null && !m.getName().isEmpty()) s.aliases.put(device + "#" + m.getAlias(), m.getName());
+                if (m.getName() != null && !m.getName().isEmpty() && m.getDataType() != null) declared.put(m.getName(), m.getDataType().toString());
             }
         }
         s.certDbirths.clear();
@@ -386,14 +414,24 @@ public final class JsonBridgeCore {
         s.online = true;
         s.expectedSeq = payload.getSeq() != null ? (int) ((payload.getSeq() + 1) & 0xFF) : 1;
         EdgeState previous = edges.put(edge, s);
-        if (previous != null) s.values.putAll(previous.values);
+        if (previous != null) {
+            s.values.putAll(previous.values);
+            s.rejectedSamples = previous.rejectedSamples;
+            s.notInBirth = previous.notInBirth;
+        }
         for (Metric m : payload.getMetrics()) {
             if ("bdSeq".equals(m.getName()) && m.getValue() instanceof Number) s.bdSeq = ((Number) m.getValue()).longValue();
-            if (GOVERNED_DEFINITION.equals(m.getName())) s.definitionSha256 = sha256(m.getValue());
         }
+        Object definition = definition(payload);
+        if (definition != null) s.definitionSha256 = sha256(definition);
+        judge(edge, s, definition);
         List<Publication> out = new ArrayList<>();
         out.add(status(edge, s));
-        out.addAll(values(edge, NODE, s, payload, true));
+        if (s.blocked) {   // earlier values keep their definitionSha256; this generation publishes nothing
+            out.addAll(stale(s, null, "DIGEST_MISMATCH", false));
+            return out;
+        }
+        out.addAll(counted(edge, s, values(edge, NODE, s, payload, true)));
         return out;
     }
 
@@ -408,13 +446,56 @@ public final class JsonBridgeCore {
         if (s == null || !s.online) return List.of();
         s.deadDevices.remove(device);
         s.aliases.keySet().removeIf(k -> k.startsWith(device + "#"));
-        return values(edge, device, s, payload, true);
+        s.declared.remove(device);
+        if (s.blocked) return List.of();
+        return counted(edge, s, values(edge, device, s, payload, true));
     }
 
     private List<Publication> data(String edge, String device, SparkplugBPayload payload) {
         EdgeState s = edges.get(edge);
         if (s == null || !s.online || s.deadDevices.contains(device)) return List.of();   // no accepted birth: reject
-        return values(edge, device, s, payload, false);
+        if (s.blocked) return List.of();   // governed and not VERIFIED: this generation's values are blocked
+        return counted(edge, s, values(edge, device, s, payload, false));
+    }
+
+    /** {@code _status} first when a sample of this message was rejected, so the counters are current. */
+    private List<Publication> counted(String edge, EdgeState s, List<Publication> values) {
+        if (!s.countersChanged) return values;
+        s.countersChanged = false;
+        List<Publication> out = new ArrayList<>();
+        out.add(status(edge, s));
+        out.addAll(values);
+        return out;
+    }
+
+    /** The {@code governed_definition} value of an NBIRTH, or null. */
+    private static Object definition(SparkplugBPayload nbirth) {
+        for (Metric m : nbirth.getMetrics()) if (GOVERNED_DEFINITION.equals(m.getName())) return m.getValue();
+        return null;
+    }
+
+    /**
+     * Digest judgement (contract §6): MISSING without a definition, UNCONFIGURED without an allowed set, else
+     * VERIFIED or MISMATCH. A {@code governed} edge is blocked unless VERIFIED. For a VERIFIED definition the
+     * members (name and type) are read so DATA names no birth declared can be checked; {@code definition} is
+     * null when only the digest is known (restart), and the members then come with the certificate NBIRTH.
+     */
+    private void judge(String edge, EdgeState s, Object definition) {
+        EdgeProfile profile = profiles.getOrDefault(edge, EdgeProfile.DEFAULT);
+        if (s.definitionSha256 == null) s.result = "MISSING";
+        else if (profile.allowed().isEmpty()) s.result = "UNCONFIGURED";
+        else s.result = profile.allowed().contains(s.definitionSha256) ? "VERIFIED" : "MISMATCH";
+        s.blocked = profile.governed() && !"VERIFIED".equals(s.result);
+        s.members.clear();
+        if (definition instanceof byte[] && "VERIFIED".equals(s.result)) {
+            try {
+                for (JsonNode m : JSON.readTree((byte[]) definition).path("members")) {
+                    if (m.hasNonNull("name") && m.hasNonNull("type")) s.members.put(m.get("name").asText(), m.get("type").asText());
+                }
+            } catch (java.io.IOException e) {
+                // a verified definition that is not JSON declares no members: undeclared DATA names are rejected
+            }
+        }
     }
 
     private List<Publication> ndeath(String edge, SparkplugBPayload payload) {
@@ -457,8 +538,25 @@ public final class JsonBridgeCore {
             }
             if (name == null || name.isEmpty() || excluded(name)) continue;
             if (Boolean.TRUE.equals(m.getIsHistorical())) continue;   // must not overwrite the retained current value
+            if (birth && m.getDataType() != null) s.declared.computeIfAbsent(device, k -> new HashMap<>()).put(name, m.getDataType().toString());
             if (!JsonValues.supported(m.getDataType())) continue;
             if (name.contains("+") || name.contains("#")) continue;   // not a valid MQTT topic level
+            String topic = valueTopic(edge, device, name);
+            if (profiles.getOrDefault(edge, EdgeProfile.DEFAULT).governed()) {
+                String type = m.getDataType().toString();
+                String declaredType = s.declared.getOrDefault(device, Map.of()).get(name);
+                if (!type.equals(declaredType) && !type.equals(s.members.get(name))) {   // name and type in no birth and not in the definition
+                    s.notInBirth++;
+                    s.countersChanged = true;
+                    continue;
+                }
+                if (!validMetadata(m)) {
+                    s.rejectedSamples++;
+                    s.countersChanged = true;
+                    out.addAll(staleOne(s, topic, "MISSING_METADATA"));
+                    continue;
+                }
+            }
 
             ObjectNode n = JSON.createObjectNode();
             n.put("v", 1);
@@ -476,7 +574,6 @@ public final class JsonBridgeCore {
             if (payload.getSeq() != null) n.put("seq", payload.getSeq());
             if (s.definitionSha256 != null) n.put("definitionSha256", s.definitionSha256);
 
-            String topic = valueTopic(edge, device, name);
             s.values.put(topic, new Value(device, n));
             out.add(Publication.retained(topic, write(n)));
         }
@@ -506,23 +603,50 @@ public final class JsonBridgeCore {
         return out;
     }
 
+    /** The last value of one topic, if it is LIVE, republished as STALE with {@code reason}. */
+    private List<Publication> staleOne(EdgeState s, String topic, String reason) {
+        Value v = s.values.get(topic);
+        if (v == null || !"LIVE".equals(v.message().path("state").asText())) return List.of();
+        EdgeState one = new EdgeState();
+        one.values.put(topic, v);
+        List<Publication> out = stale(one, null, reason, true);
+        s.values.put(topic, one.values.get(topic));
+        return out;
+    }
+
+    /** {@code Quality} is an Int32 of 192, 0 or 500 and {@code ua_statuscode} a UInt32 (contract §2 and §3). */
+    static boolean validMetadata(Metric m) {
+        PropertySet props = m.getProperties();
+        if (props == null) return false;
+        PropertyValue<?> q = props.getPropertyValue("Quality");
+        PropertyValue<?> c = props.getPropertyValue("ua_statuscode");
+        if (q == null || c == null || !PropertyDataType.Int32.equals(q.getType()) || !PropertyDataType.UInt32.equals(c.getType())) return false;
+        if (!(q.getValue() instanceof Number) || !(c.getValue() instanceof Number)) return false;
+        int quality = ((Number) q.getValue()).intValue();
+        long code = ((Number) c.getValue()).longValue();
+        return (quality == 192 || quality == 0 || quality == 500) && code >= 0 && code <= 0xFFFFFFFFL;
+    }
+
     private Publication status(String edge, EdgeState s) {
         ObjectNode n = JSON.createObjectNode();
         n.put("v", 1);
-        n.put("profile", "generic");
+        EdgeProfile profile = profiles.getOrDefault(edge, EdgeProfile.DEFAULT);
+        n.put("profile", profile.name());
         if (s.confirmed) n.put("online", s.online);
         else n.putNull("online");   // only certificates seen since the bridge (re)connected: not proof of life
-        n.put("ready", s.online && s.confirmed && !s.awaitingCertificate && !s.awaitingData);
+        n.put("ready", s.online && s.confirmed && !s.awaitingCertificate && !s.awaitingData && !s.blocked);
         if (s.generation != null) n.put("generation", s.generation);
         if (s.bdSeq != null) n.put("bdSeq", s.bdSeq);
         ObjectNode def = n.putObject("definition");
         if (s.definitionSha256 != null) def.put("observedSha256", s.definitionSha256);
-        def.putArray("allowed");
-        def.put("result", s.definitionSha256 == null ? "MISSING" : "UNCONFIGURED");
+        profile.allowed().stream().sorted().forEach(def.putArray("allowed")::add);
+        def.put("result", s.result != null ? s.result : s.definitionSha256 == null ? "MISSING" : "UNCONFIGURED");
+        if (profile.ref() != null) def.put("ref", profile.ref());
+        if (profile.version() != null) def.put("version", profile.version());
         ObjectNode counters = n.putObject("counters");
         counters.put("seqGaps", s.seqGaps);
-        counters.put("rejectedSamples", 0);
-        counters.put("notInBirth", 0);
+        counters.put("rejectedSamples", s.rejectedSamples);
+        counters.put("notInBirth", s.notInBirth);
         return Publication.retained(statusTopic(edge), write(n));
     }
 
@@ -577,5 +701,12 @@ public final class JsonBridgeCore {
         boolean awaitingData;                  // generation from a certificate: values STALE until live DATA
         SparkplugBPayload certNbirth;
         final Map<String, SparkplugBPayload> certDbirths = new LinkedHashMap<>();
+        String result;                          // digest judgement (§6)
+        boolean blocked;                        // governed and not VERIFIED: new values are not published
+        final Map<String, String> members = new HashMap<>();                 // VERIFIED definition: name -> type
+        final Map<String, Map<String, String>> declared = new HashMap<>();  // device -> name -> type, from births
+        long rejectedSamples;
+        long notInBirth;
+        boolean countersChanged;
     }
 }

@@ -2,7 +2,7 @@
 
 > 상태: 초안 v1 (2026-12-13)
 >
-> ADR-0004의 governed Sparkplug→JSON 브리지가 발행할 출력 규격이다. 이 계약의 1차 범위, 2차 범위, 3차 범위는 `JsonBridgeCore`에 구현되어 있다. 구현된 항목과 아직 구현하지 않은 항목은 §10을 참고한다. 영문 번역본은 [`uns-json-bridge-contract.en.md`](uns-json-bridge-contract.en.md)이다.
+> ADR-0004의 governed Sparkplug→JSON 브리지가 발행할 출력 규격이다. 이 계약의 1차~4차 범위는 `JsonBridgeCore`에 구현되어 있다. 구현된 항목과 아직 구현하지 않은 항목은 §10을 참고한다. 영문 번역본은 [`uns-json-bridge-contract.en.md`](uns-json-bridge-contract.en.md)이다.
 
 ## 1. 범위
 
@@ -185,14 +185,12 @@ Aware 인증서 활용(2026-12-13 실측, ADR-0002 §3.1):
 - `governed_definition`의 SHA-256을 보고한다.
 
 **아직 구현하지 않음**
-- 입력 프로필(모든 엣지에 `generic`이 적용되므로 `_status.definition.result`는 `UNCONFIGURED` 또는 `MISSING`이 되고 차단되는 항목은 없으며, `rejectedSamples`와 `notInBirth`는 0으로 유지된다)
-- 허용 집합 기준 digest 판정
 - 새 birth에서 사라진 메트릭이나 디바이스 정리(이전 `generation`의 값은 덮어쓰일 때까지 남으며, 소비 측에서 `generation`을 비교한다)
 
 **계약과의 차이**
 - NBIRTH 페이로드에 타임스탬프가 없으면 브리지 로컬 카운터를 붙여 `generation`이 `{edge}@untimed-{n}`이 된다.
 
-단위 테스트 `JsonBridgeCoreTest`와 `JsonValuesTest`(21개)에서는 모든 페이로드가 Tahu 인코더와 디코더를 거치며, §8 시나리오 1, 4, 5, 6, 14, 20, 21을 검증한다. 시나리오 13은 상태 토픽과 페이로드 단위 테스트로 검증했고, 실제 HiveMQ CE 브로커에서도 정상 종료 뒤와 프로세스 강제 종료 뒤에 새 구독자가 retained `{"v":1,"online":false}`를 수신함을 확인했다. 시나리오 2와 18은 합성 입력으로만 검증했다(메타데이터가 변경 없이 전달되고 누락된 필드는 생략된다). 시나리오 7과 8은 §10.1에서, 시나리오 9~12는 §10.2에서 다룬다. 나머지 시나리오는 아직 구현하지 않았다.
+단위 테스트 `JsonBridgeCoreTest`와 `JsonValuesTest`(21개)에서는 모든 페이로드가 Tahu 인코더와 디코더를 거치며, §8 시나리오 1, 4, 5, 6, 14, 20, 21을 검증한다. 시나리오 13은 상태 토픽과 페이로드 단위 테스트로 검증했고, 실제 HiveMQ CE 브로커에서도 정상 종료 뒤와 프로세스 강제 종료 뒤에 새 구독자가 retained `{"v":1,"online":false}`를 수신함을 확인했다. 시나리오 2와 18은 합성 입력으로만 검증했다(메타데이터가 변경 없이 전달되고 누락된 필드는 생략된다). 시나리오 7과 8은 §10.1에서, 시나리오 9~12는 §10.2에서, 시나리오 15~18은 §10.3에서 다룬다. 나머지 시나리오는 아직 구현하지 않았다.
 
 ### 10.1 `seq` 순서 처리 (2차 범위)
 
@@ -250,3 +248,31 @@ birth 없이 `seq`가 초기화되는 경우(시나리오 9)는 §10.2에서 다
 - 실제 브로커 실측에서 새 브리지를 시작했을 때 aware 확장의 인증서 NBIRTH가 실시간 NBIRTH보다 먼저 도착해, 실시간 NBIRTH의 `_status` 앞에 `online`이 `null`인 `_status`가 한 건 먼저 발행된다.
 
 `JsonBridgeRecoveryTest`의 12건을 포함해 브리지 테스트는 모두 45건이다. 여기에는 시나리오 9(초기화 의심, 더 새로운 인증서의 새 세대 전환, 동일 세대 유지, 재정렬과 순환 동작 유지, 실시간 NBIRTH로 복구 종료), 시나리오 10(재시작 출력, 인증서 수신 전 DATA 거부, DBIRTH 인증서의 별칭 복원, 첫 실시간 DATA 기준점 설정), 시나리오 11(이전 DBIRTH 인증서 폐기, 동일 타임스탬프 유효 처리), 시나리오 12(인증서만으로 엣지가 온라인이 되지 않음), 재연결, 복구 구간 밖 인증서 미적용이 포함된다. 변이 점검에서는 초기화 의심을 끄면 3건, DBIRTH 타임스탬프 규칙을 제거하면 1건, 인증서 수신 뒤 값을 STALE로 유지하지 않으면 1건, 재시작 시 이미 STALE인 값도 다시 표시하면 1건이 실패한다. Sparkplug Aware Extension 4.33.4를 적용한 임시 HiveMQ CE 브로커에서도 실제로 점검했다. 시나리오 10에서는 두 번째 브리지 인스턴스가 첫 번째 인스턴스의 retained 값을 STALE(`BRIDGE_RESTART`)로 재발행하고, 인증서의 세대를 적용해 `online`을 `null`로 두고, 별칭만 담긴 DDATA를 DBIRTH 인증서로 해석해 LIVE `seq` 3으로 발행했다. 시나리오 9에서는 `seq` 40 뒤에 엣지가 `seq` 0을 보내자 브리지가 `seqGaps` 1과 STALE(`SEQ_GAP`) 값을 발행하고 엣지의 인증서를 다시 구독한 뒤, 기존 세대를 유지한 채 `seq` 1과 2를 LIVE로 발행했다. 재연결 점검에서는 브로커 컨테이너 재시작 뒤 STALE(`BRIDGE_RESTART`) 출력이 발행 클라이언트의 재연결까지 대기열에 남아 있다가 전송되었고, 다음 실시간 DATA로 값이 LIVE로 복귀했다.
+
+### 10.3 입력 프로필과 digest 판정 (4차 범위)
+
+4차 범위는 `JsonBridgeCore`에 입력 프로필과 digest 판정을 추가한다(시나리오 15~18).
+
+**설정**
+- 브리지는 엣지마다 `EdgeProfile`(`governed` 또는 `generic`, 허용 digest 집합, `ref`, `version`)을 설정에 고정한다. 목록에 없는 엣지는 `generic`으로 동작한다.
+- `SparkplugToJsonBridge`는 생성자에서 입력 프로필을 받는다.
+- `EdgeProfile.load`는 `{"edges": {"<edge>": {"profile", "allowed", "manifests", "ref", "version"}}}` 형식의 설정 파일을 읽는다. 목록의 각 `manifest.json`(설정 파일 기준 상대 경로, Muninn이 검증에 쓰는 같은 레지스트리)은 자신의 `contentSha256`을 허용 digest 집합에 더한다. 항목이 `ref`와 `version`을 비워 두면 첫 번째 `manifest.json`이 그 값을 채운다.
+- 브리지는 digest를 소문자로 비교한다.
+
+**판정과 차단**
+- 브리지는 모든 NBIRTH, 인증서 NBIRTH, 재시작 시점에 digest를 판정한다. 정의가 없으면 `MISSING`, 허용 digest 집합이 없으면 `UNCONFIGURED`, 그 외에는 `VERIFIED` 또는 `MISMATCH`로 판정한다. `_status.profile`과 `_status.definition`(관측 digest, 허용 digest 집합, 판정 결과, `ref`, `version`)이 이 결과를 보여 준다.
+- 브리지가 `governed` 엣지를 `VERIFIED` 외의 결과(`MISSING`, `UNCONFIGURED` 포함)로 판정하면 그 세대의 새 값을 차단하고(DATA는 `seq`를 그대로 소비한다), `ready`를 `false`로 둔다. 또한 그 엣지의 이전 값을 원래 `definitionSha256`과 세대를 유지한 채 `STALE`(`DIGEST_MISMATCH`)로 다시 발행한다.
+- 재시작 뒤에도 브리지는 인증서 NBIRTH를 현재 설정과 대조해 판정하므로, 바뀐 허용 digest 집합은 같은 방식으로 엣지를 차단한다.
+- `generic` 엣지에서는 브리지가 판정 결과만 기록하고 아무 값도 차단하지 않는다. 빠진 필드는 생략하며 `Quality` 192를 따로 만들지 않는다.
+
+**`governed` 샘플 검사**
+- `governed` 엣지의 샘플(DBIRTH와 DATA 값)은 `Int32` 타입의 `Quality`(192, 0, 500 중 하나)와 `UInt32` 타입의 `ua_statuscode`를 모두 갖춰야 한다. 조건에 맞지 않으면 브리지는 샘플을 거부하고 `rejectedSamples` 카운터를 1 올리며, 토픽의 직전 값이 `LIVE`이면 `STALE`(`MISSING_METADATA`)로 다시 발행한다. 이후 올바른 샘플이 들어오면 브리지는 토픽을 다시 `LIVE`로 돌린다.
+- `governed` DATA의 이름과 타입이 이번 세대의 birth(디바이스별 DBIRTH, `_node`의 NBIRTH) 선언에도 없고 `VERIFIED` 정의 멤버에도 없으면 브리지는 샘플을 거부하고 `notInBirth` 카운터를 1 올린다. 브리지는 NBIRTH의 정의 JSON에서 정의 멤버(이름과 타입)를 읽고, Muninn의 egress 검사와 같이 Tahu 타입 이름으로 비교한다. 타입이 선언과 다르면 브리지는 미선언으로 본다.
+- 카운터가 바뀌면 브리지는 그 메시지의 값보다 먼저 `_status`를 발행한다. 브리지는 `rejectedSamples`와 `notInBirth` 카운터를 다음 NBIRTH와 재시작 이후로도 유지한다.
+
+**브리지 선택과 미구현 항목**
+- 브리지 선택: 브리지는 `governed` 차단 시 이미 `STALE` 상태인 값을 포함해 그 엣지의 모든 값을 `STALE`(`DIGEST_MISMATCH`)로 다시 발행한다. 엣지가 다시 온라인에 올라온 상태에서 이전 NDEATH 사유를 남기면 오해를 부르기 때문이다.
+- 브리지 선택: 계약에 `MISSING`과 `UNCONFIGURED`용 별도 사유가 없으므로 브리지는 두 경우에도 `DIGEST_MISMATCH`를 쓴다.
+- 미구현: 마운트한 레지스트리와 정의 바이트를 다시 대조하는 검증(§6 선택 항목)과 선택 격리 토픽 `uns/v1/_quarantine/...`은 구현하지 않았다.
+
+`JsonBridgeProfileTest`(11개)를 더해 브리지 테스트는 총 56개이다. 이 테스트들은 시나리오 15(허용 digest 집합 밖의 digest, 허용 digest 집합 없는 `governed`, 정의 없는 NBIRTH, 새 허용 digest 집합으로 재시작), 시나리오 16(두 digest를 함께 둔 롤아웃, `DIGEST_MISMATCH` 없음, 새 정의 멤버 발행), 시나리오 17(`Quality` 누락, 형식 오류 `Quality`, `ua_statuscode` 누락), `notInBirth`(알 수 없는 이름, 다른 타입의 정의 멤버, DBIRTH가 선언한 이름), 시나리오 18(`generic` 발행자), `manifest.json`을 포함한 설정 파일을 다룬다. 변이 점검에서 차단을 끄면 4개, 메타데이터 검사를 끄면 2개, `notInBirth` 검사를 끄면 1개, 모든 digest를 `VERIFIED`로 판정하면 3개 테스트가 실패한다. 임시 HiveMQ CE 브로커에서 `manifest.json`으로 허용 digest 집합을 채운 설정 파일을 불러와 실제 동작도 확인했다. 허용 정의를 담은 NBIRTH에 브리지는 `VERIFIED` 판정과 `quality` 192인 `LIVE` 값을 발행했고, `Quality`가 빠진 샘플에는 `rejectedSamples`를 1로 올리고 값을 `STALE`(`MISSING_METADATA`)로 다시 발행했다. 이어 다른 정의로 rebirth를 보내자 브리지는 `MISMATCH`와 `ready` `false`를 기록하고 이전 값을 원래 digest 그대로 `STALE`(`DIGEST_MISMATCH`)로 다시 발행했으며, 다음 샘플은 발행하지 않았다.
