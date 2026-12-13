@@ -142,7 +142,8 @@ This gate lives in this lab, not in `bifrost`, and is run from the lab root.
 
 | Gate | 🐳 | Proves | Evidence |
 |---|:--:|---|---|
-| [`run-json-bridge-muninn-gate.sh`](json-bridge-muninn.md) | 🐳 | End-to-end JSON bridge with real Muninn input (contract §8 scenarios 2, 3, 5, 10, 13, 14, 15, 16, 19; 18/18 checks) | [`outputs/run-json-bridge-muninn-gate.log`](outputs/run-json-bridge-muninn-gate.log) (2026-12-13) |
+| [`run-json-bridge-muninn-gate.sh`](json-bridge-muninn.md) | 🐳 | End-to-end JSON bridge with real Muninn input on the node path, NDATA (contract §8 scenarios 2, 3, 5, 10, 13, 14, 15, 16, 19; 19/19 checks) | [`outputs/run-json-bridge-muninn-gate.log`](outputs/run-json-bridge-muninn-gate.log) (2026-12-13) |
+| [`run-json-bridge-muninn-gate.sh --device`](json-bridge-muninn.md) | 🐳 | End-to-end JSON bridge with real Muninn input on the device path, `--hierarchy` DBIRTH/DDATA (contract §8 scenarios 2, 3, 5, 10, 13, 14, 15, 16, 19; 19/19 checks) | [`outputs/run-json-bridge-muninn-gate-device.log`](outputs/run-json-bridge-muninn-gate-device.log) (2026-12-13) |
 
 ## Measurements — reproduced live (the demos print the exact figures)
 

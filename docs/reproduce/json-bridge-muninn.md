@@ -2,7 +2,9 @@
 
 ## What it shows
 
-`scripts/run-json-bridge-muninn-gate.sh` runs the JSON bridge end to end against real Muninn input. Muninn (persistent Sparkplug B session, `--session 1000`) samples Bifrost's embedded OPC UA simulator (`Line1/Mixer1`) and publishes to HiveMQ CE with the Sparkplug Aware Extension, while the bridge runs as a separate process (`yggdrasil.sparkplug.JsonBridgeMain`) with a `governed` profile. A plain MQTT subscriber (`mosquitto_sub` in the `eclipse-mosquitto:2` container) records `uns/v1/#`, and `scripts/check-json-bridge-muninn.py` judges the recorded output and prints one `PASS` or `FAIL` line per check.
+`scripts/run-json-bridge-muninn-gate.sh` runs the JSON bridge end to end against real Muninn input. Muninn (persistent Sparkplug B session, `--session 1000`) samples Bifrost's embedded OPC UA simulator (`Line1/Mixer1`) and publishes to HiveMQ CE with the Sparkplug Aware Extension, while the bridge runs as a separate process (`yggdrasil.sparkplug.JsonBridgeMain`) with a `governed` profile. A plain MQTT subscriber (`mosquitto_sub` in the `eclipse-mosquitto:2` container) records `uns/v1/#`, and `scripts/check-json-bridge-muninn.py` judges the recorded output across 19 checks and prints one `PASS` or `FAIL` line per check.
+
+By default, Muninn publishes member values as NDATA on the edge node, which the bridge maps under `_node`. With the optional `--device` argument, Muninn runs with `--hierarchy` against the mapping release committed in the Muninn repository at `../muninn/src/test/resources/bifrost-mappings` (Bifrost's synthetic plant; stream `hierarchy-line`, equipment `record-line-a`) and publishes the members as DBIRTH and DDATA of the Sparkplug device `synthetic-site:record-line-a` instead of NDATA on the node, leaving NBIRTH unchanged. `scripts/check-json-bridge-muninn.py` takes an optional fourth argument for the device ID (expecting `_node` when omitted), and the gate passes the device ID in `--device` mode; in both modes, the checker verifies that every value topic is under the expected device (or `_node`) and under no other device.
 
 ## Prerequisites
 
@@ -13,7 +15,7 @@
 - `../bifrost` built with `mvn install` (`sim` and `heimdall` jars)
 - HiveMQ Sparkplug Aware Extension unpacked under `hivemq-extensions/` as described in `hivemq-extensions/README.md`
 
-Classpaths can be overridden with `MUNINN_CP`, `SIM_CP`, `HEIMDALL_CP`, and `BRIDGE_CP`. `AWARE_EXT` and `MUNINN_FIXTURE` override the extension directory and the Muninn fixture path. Without `BRIDGE_CP`, the script runs `mvn compile` and `mvn dependency:build-classpath`.
+Classpaths can be overridden with `MUNINN_CP`, `SIM_CP`, `HEIMDALL_CP`, and `BRIDGE_CP`. `AWARE_EXT`, `MUNINN_FIXTURE`, and `MUNINN_MAPPINGS` override the extension directory, the Muninn fixture path, and the mapping release directory used in `--device` mode. Without `BRIDGE_CP`, the script runs `mvn compile` and `mvn dependency:build-classpath`.
 
 ## Run
 
@@ -22,6 +24,14 @@ From the lab root:
 ```bash
 bash scripts/run-json-bridge-muninn-gate.sh
 ```
+
+To run the device path (`--hierarchy`, DBIRTH/DDATA):
+
+```bash
+bash scripts/run-json-bridge-muninn-gate.sh --device
+```
+
+Expect `[GATE] PASS ... --device` and exit `0`. The plain run writes under `build/json-bridge-gate`; the `--device` run writes under `build/json-bridge-gate-device`.
 
 A full run takes about 4 minutes, mostly spent waiting twice for the bridge's default 60 s vanish timeout.
 
@@ -47,17 +57,32 @@ Each phase exercises the contract §8 scenario listed below:
 | 8 | Muninn births definition B while the bridge allows only A | 15 | `MISMATCH`, not ready, earlier values `STALE` (`DIGEST_MISMATCH`), no value of B published. |
 | 9–10 | Bridge is restarted allowing A and B; Muninn births A then B | 16 | `VERIFIED` for both A and B; no `DIGEST_MISMATCH`. |
 
+`--device` runs the same 11 phases and 19 checks on the device path (DBIRTH/DDATA). Phase 7 differs in timing: Muninn filters the non-conformant `Secret` sample out before the DBIRTH, so the new DBIRTH leaves `Secret` out and the bridge marks it `STALE` (`NOT_IN_BIRTH`) as soon as that DBIRTH arrives, not after the 60 s timeout; it still clears it 60 s later.
+
 Every `_status` message reported `seqGaps`, `rejectedSamples`, and `notInBirth` as `0`.
 
 ## Result (2026-12-13) and how the run was built
 
-Two complete runs were executed on 2026-12-13. The second run passed all 18 checks; its output is recorded in [`docs/reproduce/outputs/run-json-bridge-muninn-gate.log`](outputs/run-json-bridge-muninn-gate.log).
+With the 19-check checker, a plain run on 2026-12-13 passed all 19 checks; its output is recorded in [`docs/reproduce/outputs/run-json-bridge-muninn-gate.log`](outputs/run-json-bridge-muninn-gate.log). Two complete `--device` runs were also executed on 2026-12-13, and both passed all 19 checks; the second run's output is recorded in [`docs/reproduce/outputs/run-json-bridge-muninn-gate-device.log`](outputs/run-json-bridge-muninn-gate-device.log). Scenarios 2, 3, 5, 10, 13, 14, 15, 16, and 19 were checked with real Muninn input on both the node path (NDATA) and the device path (DBIRTH/DDATA).
 
-In the first run, `scripts/check-json-bridge-muninn.py` had a bug in the counters check (it looked for the counters at the top level of `_status`). After fixing the checker, the first run's recorded capture also passed. As a tamper check, modifying `NOT_IN_BIRTH`, quality `500`, `BRIDGE_RESTART`, or `MISMATCH` in a recorded log caused the checker to fail.
+In the `--device` runs:
 
-Because Maven was not installed on the test machine, these runs compiled Muninn, the simulator, `SimStatusWriter`, and the bridge with `javac` from the same sources against the local Maven cache and passed them in via the classpath overrides (`MUNINN_CP`, `SIM_CP`, `HEIMDALL_CP`, `BRIDGE_CP`). The script's `mvn` build path was not run.
+- Value topics were `uns/v1/Line1/recipe-edge/synthetic-site:record-line-a/<member>`, keeping the `:` in the device ID as is.
+- The first value of each member carried `seq` `1`, showing that it came from the DBIRTH.
+- In phase 4, the restarted bridge restored the retained topics and the next DDATA brought every value back to `LIVE` in the same generation.
+- In phase 7 (scenario 19), Muninn filtered the non-conformant `Secret` sample out before the DBIRTH, so the new DBIRTH left `Secret` out; the bridge marked `Secret` `STALE` (`NOT_IN_BIRTH`) in its earlier generation when that DBIRTH arrived and cleared it 60 s later.
+
+Tamper checks on the recorded device log behaved as expected: moving one `Rpm` value to device `record-line-b` failed only the topic-device check; changing `NOT_IN_BIRTH` to `NDEATH` failed only the scenario 19 check; judging the device log as if it were a node run failed 11 checks.
+
+In the first gate's initial run (18 checks), `scripts/check-json-bridge-muninn.py` had a bug in the counters check (it looked for the counters at the top level of `_status`). After fixing the checker, the first run's recorded capture also passed, and modifying `NOT_IN_BIRTH`, quality `500`, `BRIDGE_RESTART`, or `MISMATCH` in a recorded log caused the checker to fail.
+
+Because Maven was not installed on the test machine, these runs compiled Muninn, the simulator, `SimStatusWriter`, and the bridge with `javac` from the same sources against the local Maven cache and passed them in via the classpath overrides (`MUNINN_CP`, `SIM_CP`, `HEIMDALL_CP`, `BRIDGE_CP`). The script's `mvn` build path was not run. The gate was run only on Windows with Docker Desktop.
 
 ## What it does not cover
 
-- Contract §8 scenario 18 (`generic` publisher) and the device-related scenarios (1, 6, 20) stay with synthetic input, because one edge cannot run two Muninn instances (client ID clash) and the gate runs Muninn without `--hierarchy`.
-- Bifrost's provenance publisher is not exercised; the gate builds the registry pair itself.
+- Contract §8 scenarios 1, 6, 18, and 20 stay covered by the synthetic publisher in unit tests, because Muninn cannot produce their inputs with or without `--hierarchy`:
+  - Scenario 1 needs two devices on one edge; one Muninn process publishes one device, and two Muninn processes on one edge clash on the client ID.
+  - Scenario 6 needs DATA after NDEATH and before the next NBIRTH; Muninn publishes NDEATH and disconnects.
+  - Scenario 18 needs samples without `Quality`; Muninn always attaches `Quality` and `ua_statuscode`.
+  - Scenario 20 needs DDEATH; Muninn never sends DDEATH.
+- Bifrost's provenance publisher is still not exercised for the recipe registry (the gate builds the registry pair itself); the mapping release used for `--hierarchy` is the fixture committed in Muninn.
