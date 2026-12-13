@@ -2,7 +2,7 @@
 
 > 상태: 초안 v1 (2026-12-13)
 >
-> ADR-0004의 governed Sparkplug→JSON 브리지가 발행할 출력 규격이다. 이 계약의 1차~5차 범위는 `JsonBridgeCore`에 구현되어 있다. 구현된 항목과 아직 구현하지 않은 항목은 §10을 참고한다. 영문 번역본은 [`uns-json-bridge-contract.en.md`](uns-json-bridge-contract.en.md)이다.
+> ADR-0004의 governed Sparkplug→JSON 브리지가 발행할 출력 규격이다. 이 계약의 1차~7차 범위는 `JsonBridgeCore`에 구현되어 있다. 구현된 항목과 아직 구현하지 않은 항목은 §10을 참고한다. 영문 번역본은 [`uns-json-bridge-contract.en.md`](uns-json-bridge-contract.en.md)이다.
 
 ## 1. 범위
 
@@ -190,7 +190,7 @@ Aware 인증서 활용(2026-12-13 실측, ADR-0002 §3.1):
 - `governed_definition`의 SHA-256을 보고한다.
 
 **아직 구현하지 않음**
-- 선택 사항인 격리 토픽과 마운트한 레지스트리 재검증(§10.3)
+- 없음. 선택 사항인 격리 토픽과 마운트한 레지스트리 재검증은 §10.6에서 구현했다.
 
 **계약과의 차이**
 - NBIRTH 페이로드에 타임스탬프가 없으면 브리지 로컬 카운터를 붙여 `generation`이 `{edge}@untimed-{n}`이 된다.
@@ -275,10 +275,10 @@ birth 없이 `seq`가 초기화되는 경우(시나리오 9)는 §10.2에서 다
 - `governed` DATA의 이름과 타입이 이번 세대의 birth(디바이스별 DBIRTH, `_node`의 NBIRTH) 선언에도 없고 `VERIFIED` 정의 멤버에도 없으면 브리지는 샘플을 거부하고 `notInBirth` 카운터를 1 올린다. 브리지는 NBIRTH의 정의 JSON에서 정의 멤버(이름과 타입)를 읽고, Muninn의 egress 검사와 같이 Tahu 타입 이름으로 비교한다. 타입이 선언과 다르면 브리지는 미선언으로 본다.
 - 카운터가 바뀌면 브리지는 그 메시지의 값보다 먼저 `_status`를 발행한다. 브리지는 `rejectedSamples`와 `notInBirth` 카운터를 다음 NBIRTH와 재시작 이후로도 유지한다.
 
-**브리지 선택과 미구현 항목**
+**브리지 선택과 이후 범위**
 - 브리지 선택: 브리지는 `governed` 차단 시 이미 `STALE` 상태인 값을 포함해 그 엣지의 모든 값을 `STALE`(`DIGEST_MISMATCH`)로 다시 발행한다. 엣지가 다시 온라인에 올라온 상태에서 이전 NDEATH 사유를 남기면 오해를 부르기 때문이다.
 - 브리지 선택: 계약에 `MISSING`과 `UNCONFIGURED`용 별도 사유가 없으므로 브리지는 두 경우에도 `DIGEST_MISMATCH`를 쓴다.
-- 미구현: 마운트한 레지스트리와 정의 바이트를 다시 대조하는 검증(§6 선택 항목)과 선택 격리 토픽 `uns/v1/_quarantine/...`은 구현하지 않았다.
+- 4차 범위에서 미루었던 마운트한 레지스트리 재검증(§6 선택 항목)과 선택 격리 토픽 `uns/v1/_quarantine/...`은 §10.6에서 구현했다.
 
 `JsonBridgeProfileTest`(11개)를 더해 브리지 테스트는 총 56개이다. 이 테스트들은 시나리오 15(허용 digest 집합 밖의 digest, 허용 digest 집합 없는 `governed`, 정의 없는 NBIRTH, 새 허용 digest 집합으로 재시작), 시나리오 16(두 digest를 함께 둔 롤아웃, `DIGEST_MISMATCH` 없음, 새 정의 멤버 발행), 시나리오 17(`Quality` 누락, 형식 오류 `Quality`, `ua_statuscode` 누락), `notInBirth`(알 수 없는 이름, 다른 타입의 정의 멤버, DBIRTH가 선언한 이름), 시나리오 18(`generic` 발행자), `manifest.json`을 포함한 설정 파일을 다룬다. 변이 점검에서 차단을 끄면 4개, 메타데이터 검사를 끄면 2개, `notInBirth` 검사를 끄면 1개, 모든 digest를 `VERIFIED`로 판정하면 3개 테스트가 실패한다. 임시 HiveMQ CE 브로커에서 `manifest.json`으로 허용 digest 집합을 채운 설정 파일을 불러와 실제 동작도 확인했다. 허용 정의를 담은 NBIRTH에 브리지는 `VERIFIED` 판정과 `quality` 192인 `LIVE` 값을 발행했고, `Quality`가 빠진 샘플에는 `rejectedSamples`를 1로 올리고 값을 `STALE`(`MISSING_METADATA`)로 다시 발행했다. 이어 다른 정의로 rebirth를 보내자 브리지는 `MISMATCH`와 `ready` `false`를 기록하고 이전 값을 원래 digest 그대로 `STALE`(`DIGEST_MISMATCH`)로 다시 발행했으며, 다음 샘플은 발행하지 않았다.
 
@@ -308,3 +308,16 @@ birth 없이 `seq`가 초기화되는 경우(시나리오 9)는 §10.2에서 다
 수동 시계를 쓰는 `JsonBridgeRecoveryAlarmTest`(6개 테스트)를 추가해 브리지 테스트는 총 70개이며, `mvn test`는 이제 171개 테스트를 실행한다. 이 테스트는 실시간 세션에서 `recovery`가 없고 `tick()`이 아무것도 알리지 않는 경우, 초기화 의심 뒤 `since`가 실리고 `recoveryMillis` 1 ms 전에는 초과되지 않았다가 정확히 도달한 시점에 한 번만 초과를 알린 뒤 인증서 NBIRTH로 해제되는 경우를 검증한다. 또한 인증서 없는 재시작 뒤 기한 초과가 실시간 NBIRTH로 해제되어 `ready`가 `true`가 되는 경우, 재연결 뒤 제한 시간 안에 인증서가 도착해 초과되지 않는 경우, 복구 중 NDEATH가 대기를 끝내는 경우, 매개변수 검증도 다룬다. 변이 검증에서는 인증서 NBIRTH에서 복구를 끝내지 않으면 2개 테스트가 실패하고, 재시작과 재연결에서 복구를 시작하지 않으면 2개 테스트가 실패한다. 2026-12-14에는 Sparkplug Aware Extension이 없어 인증서가 오지 않는 eclipse-mosquitto 2.1.2 브로커에 엣지 `E1`의 retained LIVE `_status`와 LIVE 값을 두고 실동작을 확인했다. `JsonBridgeMain`이 시작되자 `_status`는 `online` `null`, `ready` `false`, `recovery.overdue` `false`로, 값은 STALE(`BRIDGE_RESTART`)로 다시 발행되었다. 30.07초 뒤에는 같은 `since`에 `recovery.overdue`가 `true`인 `_status`가 다시 발행되었다.
 
 오프라인 엣지 제외와 `--recovery-millis`는 `JsonBridgeRecoveryAlarmTest`의 추가 테스트 4건과 새 `JsonBridgeMainArgsTest` 3건으로 검증한다. `JsonBridgeRecoveryAlarmTest`에는 이미 오프라인인 엣지의 재시작(복구 없음, 경보 없음, 실시간 NBIRTH는 정상 동작), retained `online` `null`의 복구 유지, NDEATH 뒤 재연결 시 복구 없음, 인증서로는 오프라인 상태가 끝나지 않지만 실시간 DATA로는 끝나는 경우를 추가해 브리지 테스트가 74건이 되었다. `JsonBridgeMainArgsTest`는 기본 대기 시간, 어느 위치에나 오는 옵션, 사용법 오류를 확인하며, `mvn test` 전체는 이제 178건을 실행한다. 변이 확인에서는 재시작 때 무조건 복구를 시작하게 바꾸면 1건, NDEATH를 받은 엣지를 재연결 때 오프라인으로 표시하지 않으면 1건, 실시간 DATA에서 오프라인 상태를 끝내지 않으면 1건이 실패했다. 2026-12-14에는 Sparkplug Aware Extension이 없는 eclipse-mosquitto 2.1.2 브로커에서 retained `_status`가 `online` `false`인 엣지 `E1`과 `online` `true`인 엣지 `E2`를 두고 `JsonBridgeMain ... --recovery-millis=3000`으로 실동작을 확인했다. `E1`의 `_status`는 `online` `null`에 `recovery` 없이 돌아왔고 뒤이은 13초 동안 추가 발행이 없었다. `E2`는 `recovery.overdue` `false`를 받은 뒤 3.04초 뒤에 `recovery.overdue` `true`를 받았다.
+
+### 10.6 격리 토픽과 레지스트리 재검증 (7차 범위)
+
+7차 범위는 `JsonBridgeCore`와 `EdgeProfile`에 §6의 선택 항목 두 가지인 격리 토픽과 마운트된 레지스트리와 대조하는 재검증을 구현하며, 둘 다 기본값은 꺼짐이다.
+
+- **격리 토픽 켜기**: `JsonBridgeCore.Settings`에 `quarantine`(기본값 `false`)을 추가한다. `JsonBridgeMain`은 위치에 관계없이 새 플래그 `--quarantine`을 받으며, 전체 사용법은 `JsonBridgeMain [--recovery-millis=<n>] [--quarantine] <broker> <group> <bridgeId> [<profiles.json>]`이다. `SparkplugToJsonBridge`에는 `JsonBridgeCore.Settings`를 받는 생성자를 둔다.
+- **격리 메시지**: `governed` 엣지가 차단되면(판정이 `VERIFIED`가 아닐 때) 브리지가 원래 버릴 값(차단된 세대의 NBIRTH, DBIRTH, NDATA, DDATA)을 `uns/v1/_quarantine/{group}/{edge}/{device|_node}/{metricPath}`에 non-retained, QoS 1로 발행한다. 메시지는 일반 값 메시지 형식에 `state` `QUARANTINED`, `quarantineReason` `DIGEST_MISMATCH`, 차단된 세대, 그리고 `definitionSha256`에 거부된 관측 digest를 싣는다. 격리는 retained 값 토픽을 바꾸지 않고 기존 `STALE`(`DIGEST_MISMATCH`) 값을 유지한다. `_status`는 여전히 먼저 발행한다.
+- **격리 범위와 브리지 선택**: 격리 값은 `Quality`/`ua_statuscode` 검사와 birth 포함 여부 검사를 건너뛰고 어떤 카운터도 바꾸지 않는다(거부된 내용을 점검용으로 복사해 두는 용도이다). digest로 차단된 값만 격리하며, `VERIFIED` 엣지에서 `MISSING_METADATA`나 `notInBirth`로 거부된 샘플은 격리하지 않는다. `generic` 엣지는 차단되지 않으므로 격리도 일어나지 않는다. 인증서도 격리하지 않는다. 계약은 토픽만 정하므로 `QUARANTINED`와 `quarantineReason` 필드 이름은 브리지의 선택이다. ADR-0009 DLQ와 마찬가지로 삭제가 아니라 격리이며, retained 메시지가 아니므로 그 시점에 구독하지 않은 소비자는 받지 못한다.
+- **레지스트리 재검증 켜기**: 설정 파일에서 엣지별로 `"verifyRegistry": true`를 지정한다. `manifests`가 필요하고 `allowed` 목록은 없어야 한다(허용 digest는 모두 레지스트리 쌍에서 나와야 한다). 각 manifest 경로는 이름이 `manifest.json`인 파일이어야 한다.
+- **검증 규칙과 시점**: 레지스트리 쌍은 `recipe/<ref>/<version>/recipe-setpoints.yaml`(기준 정의 바이트이며 파일 이름은 불투명하다)과 같은 디렉터리의 `manifest.json`이다. 기준 정의 바이트의 SHA-256이 manifest의 `contentSha256`과 정확히 일치하고(Muninn의 `ProvenanceVerifier`와 같은 비교이므로 manifest의 대문자 digest는 실패한다) 관측된 digest와도 같을 때 검증을 통과한다. 설정을 읽을 때 한 번 확인하고(`EdgeProfile.load`가 검증에 실패한 쌍을 거부하므로 `JsonBridgeMain`이 종료 코드 2로 종료한다), 이후 실시간 NBIRTH, 인증서 NBIRTH, 브리지 재시작의 모든 digest 판정마다 디스크에서 파일을 다시 읽어 확인한다.
+- **판정과 상태 표시**: 관측된 digest가 허용 집합에 있더라도 레지스트리 쌍이 더는 검증을 통과하지 못하면(바이트 변경, manifest 변경, 파일 누락) `MISMATCH`로 판정하고 `governed` 엣지는 §10.3과 같이 차단한다. `_status.definition`에는 `registry`(`VERIFIED` 또는 `FAILED`)가 추가되며, 재검증이 켜져 있고 관측된 digest가 허용 집합에 있을 때만 실린다. 롤아웃 중에는 각 digest를 자기 쌍과 대조한다. 쌍이 다시 검증을 통과하면 다음 판정은 `VERIFIED`가 된다. `registry` 필드 이름은 브리지의 선택이다.
+
+테스트는 `JsonBridgeQuarantineTest`에 11건을 추가해 브리지 테스트가 85건이 되었고, `JsonBridgeMainArgsTest`는 3건(`--quarantine`과 값이 붙은 플래그를 사용법 오류로 다루는 경우 포함)을 유지해 `mvn test`는 189건을 실행한다. 격리 테스트는 기본 꺼짐, 차단된 NBIRTH와 NDATA의 non-retained 발행 및 retained 값의 `STALE` 유지, 메타데이터 미검사 및 카운터 미변경, 디바이스 값의 DBIRTH 별칭 해석, `VERIFIED` 엣지와 `generic` 엣지의 미격리를 확인한다. 레지스트리 테스트는 정상 쌍 통과, 시작 후 기준 파일 변경 시 다음 birth 차단, manifest 누락과 대문자 digest 실패, 복구된 쌍의 `VERIFIED` 재통과, 재시작 시 재검증, 꺼짐 상태에서 `registry` 필드 부재, 설정 읽기 거부, 쌍 하나가 깨진 롤아웃을 확인한다. 변이 점검은 7건 모두 잡혔다(차단된 DATA 격리 제거 3건 실패, 격리에 메타데이터 검사 적용 2건, 레지스트리 검증 상시 통과 3건, 차단된 NBIRTH 격리 제거 2건, 격리 메시지 retained 발행 1건, 설정을 읽을 때의 쌍 검증 제거 1건, manifest 대소문자 무시 비교 1건). 2026-12-14 eclipse-mosquitto 2.1.2 브로커에서 `governed` 엣지 `E1`과 한 쌍의 `verifyRegistry` 설정으로 `JsonBridgeMain --quarantine`을 실시간 점검한 결과, 첫 NBIRTH에서 `_status`의 `result` `VERIFIED`, `registry` `VERIFIED`와 `LIVE` `Rpm` 값이 나왔다. 기준 파일을 덮어쓴 뒤 같은 정의 바이트로 보낸 다음 NBIRTH에서는 `result` `MISMATCH`, `registry` `FAILED`, `ready` `false`가 나왔고, retained `Rpm`은 이전 세대로 `STALE`(`DIGEST_MISMATCH`)를 재발행했으며, 새 NBIRTH 값과 다음 NDATA 값(`seq` 포함)은 `uns/v1/_quarantine/G1/E1/_node/Rpm`에 `QUARANTINED`로 발행되었다. 그 뒤 새 구독자는 retained `_bridge`, `_status`, `Rpm`만 받았고 `_quarantine` 아래에서는 아무것도 받지 않았다.

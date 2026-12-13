@@ -13,37 +13,39 @@ import yggdrasil.sparkplug.uns.JsonBridgeCore;
  * Runs the Sparkplug-to-JSON bridge as a process until it is stopped.
  *
  * <pre>
- *   java yggdrasil.sparkplug.JsonBridgeMain [--recovery-millis=&lt;n&gt;] &lt;broker&gt; &lt;group&gt; &lt;bridgeId&gt; [&lt;profiles.json&gt;]
+ *   java yggdrasil.sparkplug.JsonBridgeMain [--recovery-millis=&lt;n&gt;] [--quarantine] &lt;broker&gt; &lt;group&gt; &lt;bridgeId&gt; [&lt;profiles.json&gt;]
  * </pre>
  *
  * Without a configuration file every edge runs as {@code generic}; the file format is the one
  * {@link EdgeProfile#load(Path)} reads. {@code --recovery-millis} sets how long an edge may wait for its certificate
  * NBIRTH before its {@code _status} reports the recovery overdue (default
- * {@value JsonBridgeCore#DEFAULT_RECOVERY_MILLIS} ms). Exit code 2 on a usage error or an unreadable configuration.
+ * {@value JsonBridgeCore#DEFAULT_RECOVERY_MILLIS} ms). {@code --quarantine} publishes the values a {@code governed}
+ * edge has blocked to the non-retained quarantine topic. Options may stand in any position. Exit code 2 on a usage
+ * error or an unreadable configuration.
  */
 public final class JsonBridgeMain {
 
-    static final String USAGE = "usage: JsonBridgeMain [--recovery-millis=<n>] <broker> <group> <bridgeId> [<profiles.json>]";
+    static final String USAGE = "usage: JsonBridgeMain [--recovery-millis=<n>] [--quarantine] <broker> <group> <bridgeId> [<profiles.json>]";
     private static final String RECOVERY = "--recovery-millis=";
+    private static final String QUARANTINE = "--quarantine";
 
     private JsonBridgeMain() {
     }
 
-    /** Parsed command line: positional arguments and the recovery wait. */
-    record Args(List<String> positional, long recoveryMillis) { }
+    /** Parsed command line: positional arguments and the bridge settings. */
+    record Args(List<String> positional, JsonBridgeCore.Settings settings) { }
 
     /** @return the parsed arguments, or null on a usage error */
     static Args parse(String[] args) {
         List<String> positional = new ArrayList<>();
-        long recoveryMillis = JsonBridgeCore.DEFAULT_RECOVERY_MILLIS;
+        JsonBridgeCore.Settings settings = JsonBridgeCore.Settings.DEFAULTS;
         for (String a : args) {
             if (a.startsWith(RECOVERY)) {
-                try {
-                    recoveryMillis = Long.parseLong(a.substring(RECOVERY.length()));
-                } catch (NumberFormatException e) {
-                    return null;
-                }
-                if (recoveryMillis <= 0) return null;
+                Long millis = positive(a.substring(RECOVERY.length()));
+                if (millis == null) return null;
+                settings = settings.withRecoveryMillis(millis);
+            } else if (a.equals(QUARANTINE)) {
+                settings = settings.withQuarantine(true);
             } else if (a.startsWith("--")) {
                 return null;
             } else {
@@ -51,7 +53,17 @@ public final class JsonBridgeMain {
             }
         }
         if (positional.size() < 3 || positional.size() > 4) return null;
-        return new Args(List.copyOf(positional), recoveryMillis);
+        return new Args(List.copyOf(positional), settings);
+    }
+
+    /** A positive number of milliseconds, or null. */
+    private static Long positive(String text) {
+        try {
+            long v = Long.parseLong(text);
+            return v > 0 ? v : null;
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     public static void main(String[] argv) throws Exception {
@@ -70,7 +82,8 @@ public final class JsonBridgeMain {
             System.exit(2);
             return;
         }
-        SparkplugToJsonBridge bridge = new SparkplugToJsonBridge(p.get(1), p.get(2), profiles, args.recoveryMillis());
+        JsonBridgeCore.Settings s = args.settings();
+        SparkplugToJsonBridge bridge = new SparkplugToJsonBridge(p.get(1), p.get(2), profiles, s);
         CountDownLatch stopped = new CountDownLatch(1);
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             try {
@@ -82,7 +95,7 @@ public final class JsonBridgeMain {
         }));
         bridge.connect(p.get(0));
         System.out.println("[BRIDGE] running: group " + p.get(1) + ", bridge " + p.get(2) + ", profiles " + profiles.keySet()
-                + ", recovery " + args.recoveryMillis() + " ms");
+                + ", recovery " + s.recoveryMillis() + " ms, quarantine " + (s.quarantine() ? "on" : "off"));
         stopped.await();
     }
 }

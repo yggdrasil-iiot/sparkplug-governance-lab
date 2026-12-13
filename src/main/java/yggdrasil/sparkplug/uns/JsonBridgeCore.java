@@ -56,7 +56,8 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
  *       generation, is republished STALE ({@code NOT_IN_BIRTH}) and cleared with an empty retained message
  *       {@code vanishMillis} later unless a sample brings it back.</li>
  * </ul>
- * Not yet implemented: the optional quarantine topic.
+ * Optional ({@link Settings#quarantine()}): the values a {@code governed} edge has blocked go, non-retained, to
+ * {@code uns/v1/_quarantine/{group}/{edge}/{device|_node}/{metricPath}} with state {@code QUARANTINED}.
  * The caller publishes the returned messages in order ({@code _status} comes before values), calls
  * {@link #tick()} periodically so a gap is declared even when the edge goes quiet, and subscribes again to the
  * filters {@link #drainCertificateRequests()} returns so the broker resends the retained certificates.
@@ -83,6 +84,7 @@ public final class JsonBridgeCore {
     private final long windowMillis;
     private final long vanishMillis;
     private final long recoveryMillis;
+    private final boolean quarantine;
     private final Map<String, EdgeState> edges = new HashMap<>();
     private long untimedBirths;
     private final Set<String> certificateRequests = new java.util.LinkedHashSet<>();
@@ -120,16 +122,50 @@ public final class JsonBridgeCore {
      */
     public JsonBridgeCore(String group, LongSupplier clock, int windowMessages, long windowMillis, long vanishMillis,
                           long recoveryMillis, Map<String, EdgeProfile> profiles) {
-        if (recoveryMillis <= 0) throw new IllegalArgumentException("recoveryMillis must be positive");
-        this.recoveryMillis = recoveryMillis;
-        if (windowMessages < 1 || windowMessages > 127) throw new IllegalArgumentException("windowMessages must be 1..127");
-        if (vanishMillis <= 0) throw new IllegalArgumentException("vanishMillis must be positive");
-        this.vanishMillis = vanishMillis;
+        this(group, clock, new Settings(windowMessages, windowMillis, vanishMillis, recoveryMillis, false), profiles);
+    }
+
+    public JsonBridgeCore(String group, LongSupplier clock, Settings settings, Map<String, EdgeProfile> profiles) {
+        this.recoveryMillis = settings.recoveryMillis();
+        this.vanishMillis = settings.vanishMillis();
+        this.windowMessages = settings.windowMessages();
+        this.windowMillis = settings.windowMillis();
+        this.quarantine = settings.quarantine();
         this.profiles = Map.copyOf(profiles);
         this.group = group;
         this.clock = clock;
-        this.windowMessages = windowMessages;
-        this.windowMillis = windowMillis;
+    }
+
+    /**
+     * Bridge settings; every value is a bridge choice, not taken from the contract or the Sparkplug specification.
+     *
+     * @param windowMessages a gap is declared when more than this many messages wait behind it (1..127)
+     * @param windowMillis   a gap is declared when the oldest waiting message has waited this long
+     * @param vanishMillis   how long an earlier generation's metric may stay unconfirmed, and how long a vanished
+     *                       one stays STALE before it is cleared
+     * @param recoveryMillis how long an edge may wait for its certificate NBIRTH before the recovery is overdue
+     * @param quarantine     publish the values a {@code governed} edge has blocked to the non-retained quarantine
+     *                       topic ({@link #quarantineTopic}) instead of dropping them (contract §6, optional)
+     */
+    public record Settings(int windowMessages, long windowMillis, long vanishMillis, long recoveryMillis, boolean quarantine) {
+
+        public static final Settings DEFAULTS = new Settings(DEFAULT_WINDOW_MESSAGES, DEFAULT_WINDOW_MILLIS,
+                DEFAULT_VANISH_MILLIS, DEFAULT_RECOVERY_MILLIS, false);
+
+        public Settings {
+            if (windowMessages < 1 || windowMessages > 127) throw new IllegalArgumentException("windowMessages must be 1..127");
+            if (windowMillis <= 0) throw new IllegalArgumentException("windowMillis must be positive");
+            if (vanishMillis <= 0) throw new IllegalArgumentException("vanishMillis must be positive");
+            if (recoveryMillis <= 0) throw new IllegalArgumentException("recoveryMillis must be positive");
+        }
+
+        public Settings withRecoveryMillis(long millis) {
+            return new Settings(windowMessages, windowMillis, vanishMillis, millis, quarantine);
+        }
+
+        public Settings withQuarantine(boolean on) {
+            return new Settings(windowMessages, windowMillis, vanishMillis, recoveryMillis, on);
+        }
     }
 
     /** Topic of the bridge's own status; the MQTT client sets {@link #bridgeStatusJson(boolean) false} as its Will. */
@@ -150,6 +186,11 @@ public final class JsonBridgeCore {
 
     public String valueTopic(String edge, String device, String metric) {
         return ROOT + group + "/" + edge + "/" + device + "/" + metric;
+    }
+
+    /** Non-retained topic for the values a {@code governed} edge has blocked (contract §6, optional). */
+    public String quarantineTopic(String edge, String device, String metric) {
+        return ROOT + "_quarantine/" + group + "/" + edge + "/" + device + "/" + metric;
     }
 
     /** Filter for all certificates of this group; the wrapper subscribes to it before the live topics. */
@@ -494,6 +535,7 @@ public final class JsonBridgeCore {
         out.add(status(edge, s));
         if (s.blocked) {   // earlier values keep their definitionSha256; this generation publishes nothing
             out.addAll(stale(s, null, "DIGEST_MISMATCH", false));
+            if (quarantine) out.addAll(values(edge, NODE, s, payload, true, true));
             return out;
         }
         out.addAll(counted(edge, s, values(edge, NODE, s, payload, true)));
@@ -512,7 +554,7 @@ public final class JsonBridgeCore {
         s.deadDevices.remove(device);
         s.aliases.keySet().removeIf(k -> k.startsWith(device + "#"));
         s.declared.remove(device);
-        if (s.blocked) return List.of();
+        if (s.blocked) return quarantine ? values(edge, device, s, payload, true, true) : List.of();
         List<Publication> out = counted(edge, s, values(edge, device, s, payload, true));
         Set<String> declared = s.declared.getOrDefault(device, Map.of()).keySet();
         for (Map.Entry<String, Value> e : new ArrayList<>(s.values.entrySet())) {   // left out of this DBIRTH: vanished
@@ -569,7 +611,9 @@ public final class JsonBridgeCore {
     private List<Publication> data(String edge, String device, SparkplugBPayload payload) {
         EdgeState s = edges.get(edge);
         if (s == null || !s.online || s.deadDevices.contains(device)) return List.of();   // no accepted birth: reject
-        if (s.blocked) return List.of();   // governed and not VERIFIED: this generation's values are blocked
+        if (s.blocked) {   // governed and not VERIFIED: this generation's values are blocked
+            return quarantine ? values(edge, device, s, payload, false, true) : List.of();
+        }
         return counted(edge, s, values(edge, device, s, payload, false));
     }
 
@@ -591,15 +635,22 @@ public final class JsonBridgeCore {
 
     /**
      * Digest judgement (contract §6): MISSING without a definition, UNCONFIGURED without an allowed set, else
-     * VERIFIED or MISMATCH. A {@code governed} edge is blocked unless VERIFIED. For a VERIFIED definition the
+     * VERIFIED or MISMATCH. With registry re-verification on ({@link EdgeProfile#checksRegistry()}), an allowed
+     * digest is VERIFIED only while its registry pair still verifies, and MISMATCH otherwise. A {@code governed} edge is blocked unless VERIFIED. For a VERIFIED definition the
      * members (name and type) are read so DATA names no birth declared can be checked; {@code definition} is
      * null when only the digest is known (restart), and the members then come with the certificate NBIRTH.
      */
     private void judge(String edge, EdgeState s, Object definition) {
         EdgeProfile profile = profiles.getOrDefault(edge, EdgeProfile.DEFAULT);
+        s.registry = null;
         if (s.definitionSha256 == null) s.result = "MISSING";
         else if (profile.allowed().isEmpty()) s.result = "UNCONFIGURED";
-        else s.result = profile.allowed().contains(s.definitionSha256) ? "VERIFIED" : "MISMATCH";
+        else if (!profile.allowed().contains(s.definitionSha256)) s.result = "MISMATCH";
+        else if (profile.checksRegistry()) {   // the registry pair must still verify, read again at every judgement
+            boolean ok = profile.registryVerifies(s.definitionSha256);
+            s.registry = ok ? "VERIFIED" : "FAILED";
+            s.result = ok ? "VERIFIED" : "MISMATCH";
+        } else s.result = "VERIFIED";
         s.blocked = profile.governed() && !"VERIFIED".equals(s.result);
         s.members.clear();
         if (definition instanceof byte[] && "VERIFIED".equals(s.result)) {
@@ -641,6 +692,15 @@ public final class JsonBridgeCore {
     }
 
     private List<Publication> values(String edge, String device, EdgeState s, SparkplugBPayload payload, boolean birth) {
+        return values(edge, device, s, payload, birth, false);
+    }
+
+    /**
+     * With {@code quarantined}, the values of a blocked generation go non-retained to the quarantine topic: no
+     * metadata or birth check (nothing is counted), and the retained output and its bookkeeping stay untouched.
+     */
+    private List<Publication> values(String edge, String device, EdgeState s, SparkplugBPayload payload, boolean birth,
+                                     boolean quarantined) {
         List<Publication> out = new ArrayList<>();
         for (Metric m : payload.getMetrics()) {
             String name = m.getName();
@@ -658,7 +718,7 @@ public final class JsonBridgeCore {
             if (!JsonValues.supported(m.getDataType())) continue;
             if (name.contains("+") || name.contains("#")) continue;   // not a valid MQTT topic level
             String topic = valueTopic(edge, device, name);
-            if (profiles.getOrDefault(edge, EdgeProfile.DEFAULT).governed()) {
+            if (!quarantined && profiles.getOrDefault(edge, EdgeProfile.DEFAULT).governed()) {
                 String type = m.getDataType().toString();
                 String declaredType = s.declared.getOrDefault(device, Map.of()).get(name);
                 if (!type.equals(declaredType) && !type.equals(s.members.get(name))) {   // name and type in no birth and not in the definition
@@ -685,10 +745,15 @@ public final class JsonBridgeCore {
             if (quality != null) n.put("quality", quality.intValue());
             Number status = property(m, "ua_statuscode");
             if (status != null) n.put("uaStatusCode", status.longValue());
-            n.put("state", "LIVE");
+            n.put("state", quarantined ? "QUARANTINED" : "LIVE");
+            if (quarantined) n.put("quarantineReason", "DIGEST_MISMATCH");
             n.put("generation", s.generation);
             if (payload.getSeq() != null) n.put("seq", payload.getSeq());
             if (s.definitionSha256 != null) n.put("definitionSha256", s.definitionSha256);
+            if (quarantined) {
+                out.add(Publication.nonRetained(quarantineTopic(edge, device, name), write(n)));
+                continue;
+            }
 
             s.values.put(topic, new Value(device, n));
             s.candidates.remove(topic);   // confirmed in this generation
@@ -761,6 +826,7 @@ public final class JsonBridgeCore {
         def.put("result", s.result != null ? s.result : s.definitionSha256 == null ? "MISSING" : "UNCONFIGURED");
         if (profile.ref() != null) def.put("ref", profile.ref());
         if (profile.version() != null) def.put("version", profile.version());
+        if (s.registry != null) def.put("registry", s.registry);
         if (s.recoverySince >= 0) {   // waiting for the certificate NBIRTH; overdue once recoveryMillis passed
             ObjectNode recovery = n.putObject("recovery");
             recovery.put("since", s.recoverySince);
@@ -825,6 +891,7 @@ public final class JsonBridgeCore {
         SparkplugBPayload certNbirth;
         final Map<String, SparkplugBPayload> certDbirths = new LinkedHashMap<>();
         String result;                          // digest judgement (§6)
+        String registry;                        // registry re-verification of an allowed digest: VERIFIED, FAILED; null when not run
         boolean blocked;                        // governed and not VERIFIED: new values are not published
         final Map<String, String> members = new HashMap<>();                 // VERIFIED definition: name -> type
         final Map<String, Map<String, String>> declared = new HashMap<>();  // device -> name -> type, from births
