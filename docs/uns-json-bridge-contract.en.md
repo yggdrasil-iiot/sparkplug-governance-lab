@@ -2,7 +2,7 @@
 
 > Status: draft v1 (2026-12-13)
 >
-> Output specification to be published by the governed Sparkplug→JSON bridge in ADR-0004. The first slice of this contract is now implemented in `JsonBridgeCore`. See §10 for what is implemented and what is not. *(Original Korean: [uns-json-bridge-contract.md](uns-json-bridge-contract.md))*
+> Output specification to be published by the governed Sparkplug→JSON bridge in ADR-0004. The first and second slices of this contract are now implemented in `JsonBridgeCore`. See §10 for what is implemented and what is not. *(Original Korean: [uns-json-bridge-contract.md](uns-json-bridge-contract.md))*
 
 ## 1. Scope
 
@@ -169,7 +169,7 @@ The broker certificate behavior in scenarios 10–12 has already been measured (
 - The Kafka egress key uses the cell name at the node level (namespace standard §2.1). Because this differs from `_node`, it is not yet decided whether to unify the logical identifier or migrate Kafka keys.
 - It is not yet decided whether to maintain the legacy `uns/{group}/{edge}/{metricPath}` path alongside during transition.
 
-## 10. Implementation status (first slice)
+## 10. Implementation status
 
 The first slice of this contract is now implemented in the pure core `JsonBridgeCore` (package `yggdrasil.sparkplug.uns`, with `JsonValues` for value representation). `SparkplugToJsonBridge` only wires MQTT: it decodes each message, passes it to the core, and publishes the returned messages. Its publish client sets a retained Will `{"v":1,"online":false}` on `uns/v1/_bridge/{bridgeId}`, publishes `{"v":1,"online":true}` on connect, and publishes `online:false` on a graceful close.
 
@@ -185,8 +185,8 @@ The first slice of this contract is now implemented in the pure core `JsonBridge
 - Reporting the SHA-256 of `governed_definition`
 
 **Not implemented yet**
-- Input profiles (every edge runs as `generic`, so `_status.definition.result` is `UNCONFIGURED` or `MISSING` and nothing is blocked; counters stay 0)
-- `seq` gap handling and the reordering window
+- Input profiles (every edge runs as `generic`, so `_status.definition.result` is `UNCONFIGURED` or `MISSING` and nothing is blocked; `rejectedSamples` and `notInBirth` stay 0)
+- Detecting a `seq` reset without a birth (scenario 9, §10.1)
 - Bridge restart and reconnect recovery from aware certificates
 - Digest judgement against an allowed set
 - Clearing metrics or devices that vanish from a new birth (values of an earlier generation stay until overwritten; consumers compare `generation`)
@@ -194,4 +194,24 @@ The first slice of this contract is now implemented in the pure core `JsonBridge
 **Deviation**
 - When an NBIRTH carries no payload timestamp, the generation becomes `{edge}@untimed-{n}` with a bridge-local counter.
 
-Unit tests `JsonBridgeCoreTest` and `JsonValuesTest` (21 tests) send every payload through the Tahu encoder and decoder, covering §8 scenarios 1, 4, 5, 6, 14, 20, and 21. Scenario 13 is covered by a unit test of the status topic and payload and was also checked on a live HiveMQ CE broker: after a graceful close and after a killed process, a new subscriber receives a retained `{"v":1,"online":false}`. Scenarios 2 and 18 are covered only with synthetic input (metadata passed through unchanged; missing fields omitted). The other scenarios are not implemented.
+Unit tests `JsonBridgeCoreTest` and `JsonValuesTest` (21 tests) send every payload through the Tahu encoder and decoder, covering §8 scenarios 1, 4, 5, 6, 14, 20, and 21. Scenario 13 is covered by a unit test of the status topic and payload and was also checked on a live HiveMQ CE broker: after a graceful close and after a killed process, a new subscriber receives a retained `{"v":1,"online":false}`. Scenarios 2 and 18 are covered only with synthetic input (metadata passed through unchanged; missing fields omitted). Scenarios 7 and 8 are covered in §10.1. The other scenarios are not implemented.
+
+### 10.1 `seq` ordering (second slice)
+
+The second slice adds per-edge `seq` ordering to `JsonBridgeCore`.
+
+- Ordering applies per edge to messages that carry `seq`: DBIRTH, NDATA, DDATA, and DDEATH. NBIRTH sets the next expected `seq` to its own `seq` + 1 (1 for a compliant edge) and empties the reorder window. NDEATH carries no `seq`.
+- `seq` runs from 0..255 and wraps. The distance from the expected `seq`, modulo 256, determines how each message is handled:
+  - 0: the next expected message; it is applied, followed by any waiting messages that now follow in order.
+  - 1..127: ahead of expected; the message waits in the reorder window, and a second copy of an already waiting `seq` is dropped.
+  - 128..255: a duplicate or a message that arrived after its gap was already declared; it is dropped.
+- When a gap is declared, `counters.seqGaps` in `_status` is incremented by 1 and `_status` is published first. Because the contents of the missing messages are unknown, every LIVE value of the edge is republished as STALE (`SEQ_GAP`). Values already STALE keep their earlier reason (a `SEQ_GAP` does not hide a `DDEATH`). The expected `seq` then moves to the nearest waiting message, and waiting messages are applied in order. A metric carried by a waiting message therefore shows STALE and then LIVE again in the same step; later samples bring each metric back to LIVE.
+- A DATA message for a dead device (after DDEATH) is rejected, but still uses up its `seq` so it does not cause a gap.
+- An accepted NDEATH discards all messages still waiting in the reorder window, because they belong to the session that ended.
+- A message without `seq` cannot be ordered and is applied as it arrives.
+
+The reorder window thresholds are a bridge choice rather than values taken from the Sparkplug specification. A gap is declared when more than 16 messages wait behind it, or when the oldest waiting message has waited 500 ms. Both limits are constructor parameters of `JsonBridgeCore`; the message limit must be in 1..127 so that it stays inside the half range. `SparkplugToJsonBridge` calls `JsonBridgeCore.tick()` on a timer every 100 ms, so a gap is declared even when the edge goes quiet.
+
+Not handled yet: a `seq` reset without a birth (scenario 9). Under the modulo rule, such a message is most likely dropped as late until the distance comes back into the ahead range, and the edge is not marked STALE. This is left for the certificate-recovery slice.
+
+`JsonBridgeSeqTest` adds 12 tests using a manual clock, bringing the total with the earlier tests to 33. They cover scenario 7 (a gap declared after the window time and after the message limit, followed by recovery on the next sample) and scenario 8 (duplicate dropped, reordering inside the window, and 255 to 0 wrap). In a mutation check, switching ordering off in the core causes 6 of the new tests to fail, and removing the rule that keeps an earlier `DDEATH` reason causes 1 to fail. In a live check on a temporary HiveMQ CE broker, a synthetic edge sent NBIRTH, NDATA `seq` 1, and NDATA `seq` 3, then stayed silent; about 500 ms later the bridge published `_status` with `seqGaps` 1, both values as STALE (`SEQ_GAP`), and then the `seq` 3 value of `Rpm` as LIVE.

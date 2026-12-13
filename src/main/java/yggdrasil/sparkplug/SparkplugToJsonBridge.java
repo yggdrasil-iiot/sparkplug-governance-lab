@@ -1,6 +1,10 @@
 package yggdrasil.sparkplug;
 
 import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 import org.eclipse.paho.client.mqttv3.IMqttDeliveryToken;
 import org.eclipse.paho.client.mqttv3.MqttCallback;
@@ -21,6 +25,7 @@ import yggdrasil.sparkplug.uns.Publication;
  * (docs/uns-json-bridge-contract.md). All contract logic lives in the pure core; this class only wires MQTT.
  * The publish client carries a retained Will on uns/v1/_bridge/{bridgeId} so consumers can tell when the
  * bridge is gone and its retained LIVE values are no longer maintained.
+ * A timer calls {@link JsonBridgeCore#tick()} so a seq gap is declared even when the edge goes quiet.
  * Never publishes NCMD or STATE. Recovery after a lost connection or a restart (aware certificates) is not
  * implemented yet: births seen before the bridge connected stay unknown until the edge sends a new one.
  */
@@ -32,6 +37,7 @@ public class SparkplugToJsonBridge implements MqttCallback {
     private MqttClient sub;   // subscribe-only client
     private MqttClient pub;   // publish-only client — publishing from the subscriber's callback thread causes deadlock (same trap as rebirth/flush)
     private final SparkplugBPayloadDecoder dec = new SparkplugBPayloadDecoder();
+    private ScheduledExecutorService ticker;
 
     public SparkplugToJsonBridge(String group) { this(group, "spb-json-bridge"); }
 
@@ -56,11 +62,15 @@ public class SparkplugToJsonBridge implements MqttCallback {
         sub.setCallback(this);
         sub.connect(so);
         sub.subscribe("spBv1.0/" + group + "/#", 1);
+        ticker = Executors.newSingleThreadScheduledExecutor(r -> { Thread t = new Thread(r, bridgeId + "-tick"); t.setDaemon(true); return t; });
+        long period = Math.max(10, JsonBridgeCore.DEFAULT_WINDOW_MILLIS / 5);
+        ticker.scheduleAtFixedRate(this::tick, period, period, TimeUnit.MILLISECONDS);
         System.out.println("[BRIDGE] subscribed spBv1.0/" + group + "/# -> " + JsonBridgeCore.ROOT + group + "/... (separate pub client)");
     }
 
     /** Graceful stop: marks the bridge offline (the Will covers a crash). */
     public void close() throws Exception {
+        if (ticker != null) ticker.shutdownNow();
         if (sub != null) { if (sub.isConnected()) sub.disconnect(); sub.close(); }
         if (pub != null) {
             if (pub.isConnected()) {
@@ -86,7 +96,20 @@ public class SparkplugToJsonBridge implements MqttCallback {
             System.out.println("[BRIDGE] decode failed " + topic + ": " + e.getMessage());
             return;
         }
-        for (Publication out : core.onMessage(topic, payload)) {
+        synchronized (core) { publish(core.onMessage(topic, payload)); }
+    }
+
+    private void tick() {
+        try {
+            synchronized (core) { publish(core.tick()); }
+        } catch (Exception e) {
+            System.out.println("[BRIDGE] tick failed: " + e.getMessage());
+        }
+    }
+
+    /** Called under the core's lock, so output of the timer and of the callback never interleaves. */
+    private void publish(List<Publication> outs) throws Exception {
+        for (Publication out : outs) {
             pub.publish(out.topic(), utf8(out.json()), out.qos(), out.retained());   // via the separate pub client
             System.out.println("[BRIDGE] >> " + out.topic() + " = " + out.json());
         }
