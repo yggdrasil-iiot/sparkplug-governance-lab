@@ -27,7 +27,7 @@ class RecordBuilderTest {
         Emission e = es.get(0);
         assertFalse(e.dlq());
         assertEquals("uns.Acme.Busan.Press.L1.GW3", e.topic());
-        assertEquals("GW3/Rpm", e.key());
+        assertEquals("_node/Rpm", e.key());
         assertEquals("Rpm", e.value().metricPath());
         assertEquals("Motor", e.value().contractRef());
     }

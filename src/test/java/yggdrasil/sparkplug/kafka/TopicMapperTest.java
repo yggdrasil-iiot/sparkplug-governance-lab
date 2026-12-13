@@ -22,15 +22,27 @@ class TopicMapperTest {
                 mapper.kafkaTopic(mapper.map("spBv1.0/Acme:Busan:Press/NDATA/L1:GW3")));
     }
 
-    @Test void recordKey_nodeLevel_usesCellAndMetric() {
+    @Test void recordKey_nodeLevel_usesReservedNodeAndMetric() {
         UnsAddress a = mapper.map("spBv1.0/Acme:Busan:Press/NDATA/L1:GW3");
-        assertEquals("GW3/Rpm", mapper.recordKey(a, "Rpm"));
+        assertEquals("_node/Rpm", mapper.recordKey(a, "Rpm"));
     }
 
     @Test void map_deviceLevel_capturesDevice() {
         UnsAddress a = mapper.map("spBv1.0/Acme:Busan:Press/DDATA/L1:GW3/Press01");
         assertEquals("Press01", a.device());
         assertEquals("Press01/Rpm", mapper.recordKey(a, "Rpm"));
+    }
+
+    @Test void recordKey_deviceNamedLikeCell_doesNotCollideWithNodeKey() {
+        UnsAddress node = mapper.map("spBv1.0/Acme:Busan:Press/NDATA/L1:GW3");
+        UnsAddress device = mapper.map("spBv1.0/Acme:Busan:Press/DDATA/L1:GW3/GW3");
+        assertEquals(mapper.kafkaTopic(node), mapper.kafkaTopic(device));
+        assertNotEquals(mapper.recordKey(node, "Rpm"), mapper.recordKey(device, "Rpm"));
+    }
+
+    @Test void map_rejectsReservedDevice() {
+        assertThrows(IllegalArgumentException.class,
+                () -> mapper.map("spBv1.0/Acme:Busan:Press/DDATA/L1:GW3/_node"));   // '_' device IDs are reserved
     }
 
     @Test void map_rejectsIllegalChars() {

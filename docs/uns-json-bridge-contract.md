@@ -166,8 +166,12 @@ Aware 인증서 활용(2026-12-13 실측, ADR-0002 §3.1):
 
 ## 9. 남은 결정
 
-- Kafka egress 키는 노드 수준에서 셀 이름을 쓴다(네임스페이스 표준 §2.2). `_node`와 다르므로 논리 식별자를 통일할지와 Kafka 키를 이관할지는 아직 정하지 않았다.
-- 전환 기간에 기존 `uns/{group}/{edge}/{metricPath}` 경로를 함께 유지할지는 아직 정하지 않았다.
+결정됨 (2026-12-14):
+- **Kafka egress 노드 수준 키**: 노드 수준 메트릭의 키를 `{cell}/{metricPath}`에서 예약 식별자 `_node/{metricPath}`로 바꾸고, 디바이스 메트릭은 `{device_id}/{metricPath}`를 유지한다. 네임스페이스 표준 §3은 셀 이름과 같은 `device_id`를 막지 않지만 `_`로 시작하는 `device_id`는 발급하지 않으므로 충돌을 없애고 JSON 브리지(`uns/v1/{group}/{edge}/_node/...`)와 규칙을 맞춘다. `TopicMapper.map`은 `_`로 시작하는 `device_id`를 거부하며, 키 소비처는 이 랩의 `UnsToKafkaDemo`와 테스트뿐이고 데모 데이터만 있어 별도 키 마이그레이션은 하지 않는다.
+- **레거시 `uns/{group}/{edge}/{metricPath}` 경로**: `uns/v1/...`와 함께 유지하지 않는다. 브리지 첫 슬라이스 이후 이 경로로 발행하는 코드가 없고(전환은 ADR-0004 §4.1에 기록됨), 조직 저장소 중 구독하는 곳도 없으며, ADR-0004 §2에는 2026-06 실험 기록으로만 남긴다. 네임스페이스 표준의 `uns/#` 읽기 ACL은 `uns/v1/...`도 포함한다.
+
+미결:
+- **Kafka egress의 계층 인코딩 (B) 지원**: `TopicMapper.map`은 네임스페이스 표준 §2.1의 인코딩 (A)(`group_id` = `Ent:Site:Area`, `edge_node_id` = `Line:Cell`)만 받아들이고 다른 토픽은 거부한다. 따라서 `device_id`에 계층을 담는 인코딩 (B) 기반 Muninn 피드(예: 그룹 `Line1`, 엣지 `recipe-edge`)는 Kafka로 내보낼 수 없다. 인코딩 (B)에서 Kafka 토픽과 키를 지원할지, 지원한다면 어떻게 도출할지는 아직 결정되지 않았다.
 
 ## 10. 구현 상태
 

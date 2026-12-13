@@ -30,7 +30,7 @@ Sparkplug's fixed 4 levels `spBv1.0/{group}/{msgtype}/{edge}[/{device}]` vs ISA-
 When the UNS crosses into IT analytics (Kafka), the same ISA-95 mapping extends into topic names:
 
 - **Kafka topic** = `uns.{Enterprise}.{Site}.{Area}.{Line}.{Cell}` (the `:` separator of group/edge becomes `.`).
-- **Message key** = `{Device-or-Cell}/{metricPath}` (metric identity). → **A log-compacted topic becomes a last-known-value store**: Sparkplug RBE's current-state semantics (only changes are transmitted) are preserved by Kafka compaction. A consumer reading from the beginning recovers the latest value of every metric.
+- **Message key** = `{device_id}/{metricPath}` for device metrics or `_node/{metricPath}` for node-level metrics (metric identity; `_node` is reserved in §3). → **A log-compacted topic becomes a last-known-value store**: Sparkplug RBE's current-state semantics (only changes are transmitted) are preserved by Kafka compaction. A consumer reading from the beginning recovers the latest value of every metric.
 - **Contract violations** (type mismatch / unknown metric, checked against the ADR-0007 registry) → **DLQ topic** `uns.dlq` (the main topic stays clean).
 - State: NBIRTH establishes initial state; NDEATH emits STALE tombstones (not key deletion — staleness is exposed as a value).
 

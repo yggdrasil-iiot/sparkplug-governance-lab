@@ -166,8 +166,12 @@ The broker certificate behavior in scenarios 10–12 has already been measured (
 
 ## 9. Open decisions
 
-- The Kafka egress key uses the cell name at the node level (namespace standard §2.1). Because this differs from `_node`, it is not yet decided whether to unify the logical identifier or migrate Kafka keys.
-- It is not yet decided whether to maintain the legacy `uns/{group}/{edge}/{metricPath}` path alongside during transition.
+Decided (2026-12-14):
+- **Kafka egress node-level key**: Node-level metrics now use the reserved `_node/{metricPath}` key instead of `{cell}/{metricPath}`, while device metrics keep `{device_id}/{metricPath}`. Namespace standard §3 does not forbid a `device_id` equal to a cell name but never issues `device_id`s starting with `_`, so this removes the collision risk and matches the JSON bridge (`uns/v1/{group}/{edge}/_node/...`). `TopicMapper.map` now refuses `device_id`s starting with `_`, and no key migration is done because only this lab's `UnsToKafkaDemo` and its tests consume the key on demo data.
+- **Legacy `uns/{group}/{edge}/{metricPath}` path**: Not kept alongside `uns/v1/...`. No code has published it since the first slice of the bridge (the switch is recorded in ADR-0004 §4.1), no repository in the organization subscribes to it, and ADR-0004 §2 keeps it only as the record of the 2026-06 experiment. The namespace standard's read ACL on `uns/#` also covers `uns/v1/...`.
+
+Open:
+- **Hierarchy encoding (B) in Kafka egress**: `TopicMapper.map` accepts only hierarchy encoding (A) of namespace standard §2.1 (`group_id` = `Ent:Site:Area`, `edge_node_id` = `Line:Cell`) and refuses other topics. A Muninn feed using encoding (B) (hierarchy in `device_id`, e.g. group `Line1`, edge `recipe-edge`) therefore cannot be exported to Kafka. Whether and how the Kafka topic and key should be derived for encoding (B) is not decided.
 
 ## 10. Implementation status
 
