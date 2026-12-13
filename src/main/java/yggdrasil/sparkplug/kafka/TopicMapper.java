@@ -4,11 +4,17 @@ package yggdrasil.sparkplug.kafka;
  * Maps a Sparkplug topic to an ISA-95 address and Kafka topic/key (pure, no I/O).
  * Follows namespace-standard §2: group_id = "Ent:Site:Area", edge_node_id = "Line:Cell", device optional.
  * Key = metric identity → log-compacted topic = last-known-value store (RBE ↔ compaction isomorphism).
+ * The key head is the device_id, or the reserved {@code _node} for node-level metrics (the same logical
+ * identifier as the JSON bridge, uns-json-bridge-contract §4/§9); device IDs starting with '_' are reserved
+ * (namespace-standard §3) and refused, so a node key can never equal a device key.
  */
 public final class TopicMapper {
 
     public record UnsAddress(String enterprise, String site, String area,
                              String line, String cell, String device) {}
+
+    /** Key head for node-level metrics; reserved, never a device_id. */
+    public static final String NODE = "_node";
 
     private static final String ILLEGAL = " +#";   // characters forbidden in identifiers ('/' is already split out)
 
@@ -20,6 +26,8 @@ public final class TopicMapper {
         String[] e = p[3].split(":");
         if (e.length != 2) throw new IllegalArgumentException("edge_node_id must be Line:Cell format: " + p[3]);
         String device = (p.length >= 5) ? p[4] : null;
+        if (device != null && device.startsWith("_"))
+            throw new IllegalArgumentException("device_id starting with '_' is reserved: " + device);
         UnsAddress a = new UnsAddress(g[0], g[1], g[2], e[0], e[1], device);
         validate(a);
         return a;
@@ -30,7 +38,7 @@ public final class TopicMapper {
     }
 
     public String recordKey(UnsAddress a, String metricPath) {
-        String head = (a.device() != null) ? a.device() : a.cell();
+        String head = (a.device() != null) ? a.device() : NODE;
         return head + "/" + metricPath;
     }
 

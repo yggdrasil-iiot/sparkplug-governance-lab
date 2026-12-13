@@ -36,7 +36,7 @@ Sparkplug B 표준의 고정 4단계 토픽 구조(`spBv1.0/{group}/{msgtype}/{e
 ### 2.2 Kafka Egress 매핑 (IT 데이터 파이프라인 확장, ADR-0009)
 UNS 데이터를 상위 엔터프라이즈 분석 및 카프카 스트림으로 중계할 때 동일한 ISA-95 계층을 토픽명으로 확장합니다:
 - **Kafka 토픽명**: `uns.{Enterprise}.{Site}.{Area}.{Line}.{Cell}` (구분자 `:` → `.`)
-- **메시지 키 (Message Key)**: `{Device-or-Cell}/{metricPath}` (메트릭 고유 식별자)
+- **메시지 키 (Message Key)**: 디바이스 메트릭은 `{device_id}/{metricPath}`, 노드 수준 메트릭은 `_node/{metricPath}` (메트릭 고유 식별자; `_node`는 §3의 예약 식별자)
   - **로그 압축(Log Compaction) 기반 상태 복원**: Sparkplug RBE의 최신값 의미론을 Kafka Log-compacted 토픽의 마지막 레코드 보존 특성과 1:1로 정합시켜, 소비자가 오프셋 0부터 읽더라도 전체 설비의 최신 상태를 즉시 복원할 수 있도록 지원합니다.
 - **계약 위반 데이터 격리**: 스키마 레지스트리(ADR-0007) 대조 결과 타입 불일치 또는 미등록 메트릭이 검출되면 메인 스트림 오염을 방지하기 위해 Dead Letter Queue(`uns.dlq`) 토픽으로 즉시 격리합니다.
 - **수명주기 전파**: NBIRTH는 초기 상태 확립, NDEATH는 STALE 톰스톤(Tombstone) 레코드로 변환하여 다운스트림 소비자가 설비의 통신 두절을 명시적으로 인지하도록 합니다.
