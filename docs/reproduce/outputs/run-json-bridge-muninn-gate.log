@@ -31,5 +31,6 @@ PASS 9 bridge allowing A and B: A is VERIFIED and LIVE
 PASS 10 rollout to B: VERIFIED and LIVE with the digest of B [scenario 16]
 PASS 9-10 no DIGEST_MISMATCH during the rollout
 PASS every status reports seqGaps, rejectedSamples and notInBirth 0
+PASS every value topic is under _node and no other device
 0 failed
 [GATE] PASS run-json-bridge-muninn-gate.sh

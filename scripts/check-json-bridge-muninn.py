@@ -1,6 +1,9 @@
 """Judge the UNS output recorded by scripts/run-json-bridge-muninn-gate.sh.
 
-usage: python scripts/check-json-bridge-muninn.py <uns.log> <sha256 of A> <sha256 of B>
+usage: python scripts/check-json-bridge-muninn.py <uns.log> <sha256 of A> <sha256 of B> [<device>]
+
+Without <device> the values are expected on the node (`_node`); with it (the gate's --device run)
+on that Sparkplug device, and nowhere else.
 
 Each log line is `<time> r=<retained> <topic> <payload>`; `gate/phase <n>` lines split it into
 phases. Prints one PASS or FAIL line per check and exits 1 if any check fails.
@@ -33,6 +36,7 @@ def load(path):
 
 def main():
     log, sha_a, sha_b = sys.argv[1:4]
+    node = sys.argv[4] if len(sys.argv) > 4 else '_node'
     p = load(log)
     failures = []
 
@@ -45,7 +49,7 @@ def main():
         return [b for t, _, b in p.get(ph, []) if t == BASE + '_status/state' and isinstance(b, dict)]
 
     def values(ph, member):
-        return [b for t, _, b in p.get(ph, []) if t == BASE + '_node/' + member]
+        return [b for t, _, b in p.get(ph, []) if t == BASE + node + '/' + member]
 
     def live(b, sha):
         return isinstance(b, dict) and b.get('state') == 'LIVE' and b.get('definitionSha256') == sha
@@ -119,6 +123,10 @@ def main():
     counters = [s for ph in p for s in status(ph)]
     check('every status reports seqGaps, rejectedSamples and notInBirth 0',
           bool(counters) and all(s.get('counters') == {'seqGaps': 0, 'rejectedSamples': 0, 'notInBirth': 0} for s in counters))
+
+    value_topics = {t for ph in p for t, _, _ in p[ph] if t.startswith(BASE) and not t.startswith(BASE + '_status/')}
+    check(f'every value topic is under {node} and no other device',
+          bool(value_topics) and all(t.startswith(BASE + node + '/') for t in value_topics))
 
     print(f'{len(failures)} failed')
     return 1 if failures else 0

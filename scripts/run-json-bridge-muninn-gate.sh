@@ -15,14 +15,20 @@
 #   9 bridge restarted allowing A and B, Muninn births A
 #  10 Muninn births B: rollout without DIGEST_MISMATCH [16]
 #
+# With --device, Muninn runs with --hierarchy against the mapping release committed in
+# ../muninn/src/test/resources/bifrost-mappings (override: MUNINN_MAPPINGS), so the members arrive
+# as DBIRTH and DDATA of device synthetic-site:record-line-a instead of NDATA on the node. The same
+# phases and checks then run on the device path (output under build/json-bridge-gate-device).
+#
 # Needs Docker, host ports 1883 and 48400 free, Python 3, and side-by-side checkouts:
 #   ../muninn  (mvn install -> target/muninn.jar)
 #   ../bifrost (mvn install -> sim/target/bifrost-sim.jar, heimdall/target/bifrost-heimdall.jar)
 #   hivemq-extensions/hivemq-sparkplug-aware-extension (see hivemq-extensions/README.md)
 # Each classpath can be overridden: MUNINN_CP, SIM_CP, HEIMDALL_CP, BRIDGE_CP; and AWARE_EXT,
-# MUNINN_FIXTURE. Without BRIDGE_CP the script runs mvn compile and dependency:build-classpath.
+# MUNINN_FIXTURE, MUNINN_MAPPINGS. Without BRIDGE_CP the script runs mvn compile and dependency:build-classpath.
 #
-#   bash scripts/run-json-bridge-muninn-gate.sh    # expect: [GATE] PASS ... exit 0
+#   bash scripts/run-json-bridge-muninn-gate.sh             # expect: [GATE] PASS ... exit 0
+#   bash scripts/run-json-bridge-muninn-gate.sh --device    # expect: [GATE] PASS ... exit 0
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -30,13 +36,19 @@ command -v cygpath >/dev/null 2>&1 || cygpath() { printf '%s\n' "${@: -1}"; }
 if command -v cygpath >/dev/null 2>&1 && [ "$(uname -o 2>/dev/null)" = "Msys" ]; then SEP=';'; else SEP=':'; fi
 win() { cygpath -m "$1"; }
 
-WORK="build/json-bridge-gate"
+case "${1:-}" in
+  "") DEVICE="" ;;
+  --device) DEVICE="synthetic-site:record-line-a" ;;
+  *) echo "usage: $0 [--device]"; exit 2 ;;
+esac
+WORK="build/json-bridge-gate${DEVICE:+-device}"
 LOG="$WORK/logs"
 MUNINN_CP="${MUNINN_CP:-$(win "$(pwd)/../muninn/target/muninn.jar")}"
 SIM_CP="${SIM_CP:-$(win "$(pwd)/../bifrost/sim/target/bifrost-sim.jar")}"
 HEIMDALL_CP="${HEIMDALL_CP:-$(win "$(pwd)/../bifrost/heimdall/target/bifrost-heimdall.jar")}"
 AWARE_EXT="${AWARE_EXT:-$(pwd)/hivemq-extensions/hivemq-sparkplug-aware-extension}"
 MUNINN_FIXTURE="${MUNINN_FIXTURE:-../muninn/scripts/fixtures/Line1-Mixer-1.0.0.json}"
+MUNINN_MAPPINGS="${MUNINN_MAPPINGS:-../muninn/src/test/resources/bifrost-mappings}"
 BROKER_NAME="sgl-json-bridge-gate-hivemq"
 WATCH_NAME="sgl-json-bridge-gate-watch"
 EP="opc.tcp://localhost:48400"
@@ -68,6 +80,11 @@ for f in "$MUNINN_CP" "$SIM_CP" "$HEIMDALL_CP"; do
 done
 [ -f "$AWARE_EXT/hivemq-extension.xml" ] || fail "missing the aware extension at $AWARE_EXT (see hivemq-extensions/README.md)"
 [ -f "$MUNINN_FIXTURE" ] || fail "missing $MUNINN_FIXTURE"
+HIER=()
+if [ -n "$DEVICE" ]; then
+  [ -f "$MUNINN_MAPPINGS/heads/hierarchy-line.json" ] || fail "missing the mapping release at $MUNINN_MAPPINGS"
+  HIER=(--hierarchy "$(cd "$MUNINN_MAPPINGS" && win "$(pwd)")" hierarchy-line record-line-a)
+fi
 if [ -z "${BRIDGE_CP:-}" ]; then
   mvn -q compile
   mvn -q dependency:build-classpath -Dmdep.outputFile=target/gate-classpath.txt >/dev/null
@@ -115,10 +132,10 @@ ok=0; for i in $(seq 1 30); do grep -q "OPC-UA sim listening" "$LOG/sim.log" 2>/
 
 phase() { echo "[GATE] phase $1: $2"; docker exec "$WATCH_NAME" mosquitto_pub -h host.docker.internal -q 1 -t gate/phase -m "$1"; }
 bridge() { java -cp "$BRIDGE_CP" yggdrasil.sparkplug.JsonBridgeMain "$MQ" "$GROUP" gate-bridge "$(win "$(pwd)/$WORK/$1")" >> "$LOG/bridge.log" 2>&1 & }
-muninn() { java -cp "$MUNINN_CP" yggdrasil.muninn.MuninnMain feed "$REG" "$REF" "$1" "$EP" "$NS_URI" Line1/Mixer1 "$MQ" "$GROUP" "$EDGE" --session 1000 "${@:2}" >> "$LOG/muninn.log" 2>&1 & }
+muninn() { java -cp "$MUNINN_CP" yggdrasil.muninn.MuninnMain feed "$REG" "$REF" "$1" "$EP" "$NS_URI" Line1/Mixer1 "$MQ" "$GROUP" "$EDGE" --session 1000 ${HIER[@]+"${HIER[@]}"} "${@:2}" >> "$LOG/muninn.log" 2>&1 & }
 status() { OPCUA_URL="$EP" java -cp "$HEIMDALL_CP" yggdrasil.bifrost.heimdall.SimStatusWriter "ns=2;s=Sim/Line1/Mixer1.$1.StatusCode" "$2" >> "$LOG/status.log" 2>&1 || fail "status write $1=$2"; }
 
-phase 1 "governed bridge allowing A, Muninn births A"
+phase 1 "governed bridge allowing A, Muninn births A${DEVICE:+ on device $DEVICE}"
 bridge profiles-a.json; sleep 4
 muninn 1.0.0; sleep 8
 phase 2 "Rpm Uncertain (0x40000000), Temp Uncertain_LastUsableValue (0x40900000)"
@@ -151,6 +168,6 @@ sleep 1
 docker logs "$WATCH_NAME" > "$LOG/uns.log" 2>&1
 
 echo "[GATE] step 3: judge the recorded UNS output"
-python scripts/check-json-bridge-muninn.py "$LOG/uns.log" "$(cat "$WORK/sha-1.0.0.txt")" "$(cat "$WORK/sha-1.1.0.txt")" \
+python scripts/check-json-bridge-muninn.py "$LOG/uns.log" "$(cat "$WORK/sha-1.0.0.txt")" "$(cat "$WORK/sha-1.1.0.txt")" ${DEVICE:+"$DEVICE"} \
   || fail "UNS output did not match (log: $LOG/uns.log)"
-echo "[GATE] PASS run-json-bridge-muninn-gate.sh"
+echo "[GATE] PASS run-json-bridge-muninn-gate.sh${DEVICE:+ --device}"
