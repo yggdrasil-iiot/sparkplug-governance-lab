@@ -55,7 +55,7 @@ UNS 데이터를 상위 엔터프라이즈 분석 및 카프카 스트림으로 
 ## 4. 메트릭 명명 규칙 및 데이터 계약
 - **메트릭 경로**: 설비 내부의 기능적 의미 계층을 반영합니다 (`Subsystem/Component/Signal`).
 - **데이터 계약 명세**: 각 메트릭은 데이터 타입, 엔지니어링 단위(`engUnit`), 허용 범위 및 유효성 검증 규칙을 공식 계약 문서로 관리해야 합니다.
-- **JSON 브리지 경로 정합성 (ADR-0004)**: 기존 `uns/{group}/{edge}/{metricPath}`에서 변경된 `uns/v1/{group}/{edge}/{device}/{metricPath}` 경로를 사용하여 원시 Sparkplug 메트릭 경로와 1:1 대칭을 유지합니다 (경로 드리프트 금지). `{device}` 계층은 항상 포함되며, 노드 단위 메트릭에는 `_node`를 사용합니다. 전체 출력 계약은 [`uns-json-bridge-contract.md`](uns-json-bridge-contract.md)에 정의되어 있으며, 현재 브리지 코드에는 아직 구현되어 있지 않습니다.
+- **JSON 브리지 경로 정합성 (ADR-0004)**: 기존 `uns/{group}/{edge}/{metricPath}`에서 변경된 `uns/v1/{group}/{edge}/{device}/{metricPath}` 경로를 사용하여 원시 Sparkplug 메트릭 경로와 1:1 대칭을 유지합니다 (경로 드리프트 금지). `{device}` 계층은 항상 포함되며, 노드 단위 메트릭에는 `_node`를 사용합니다. 전체 출력 계약은 [`uns-json-bridge-contract.md`](uns-json-bridge-contract.md)에 정의되어 있으며, 1차 범위는 `JsonBridgeCore`에 구현되어 있습니다(계약 §10).
 
 ---
 

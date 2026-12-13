@@ -46,7 +46,7 @@ When the UNS crosses into IT analytics (Kafka), the same ISA-95 mapping extends 
 
 - Metric path = the semantic hierarchy inside the equipment (`Subsystem/Component/Signal`).
 - Each metric: datatype, engineering unit (properties), and range documented as a data contract.
-- The bridge's JSON path (ADR-0004) changes from `uns/{group}/{edge}/{metricPath}` to `uns/v1/{group}/{edge}/{device}/{metricPath}` — kept 1:1 with the Sparkplug metric path (no drift). The `{device}` level is always present; node-level metrics use `_node`. The full output contract is in [`uns-json-bridge-contract.en.md`](uns-json-bridge-contract.en.md) (not yet implemented in the current bridge code).
+- The bridge's JSON path (ADR-0004) changes from `uns/{group}/{edge}/{metricPath}` to `uns/v1/{group}/{edge}/{device}/{metricPath}` — kept 1:1 with the Sparkplug metric path (no drift). The `{device}` level is always present; node-level metrics use `_node`. The full output contract is in [`uns-json-bridge-contract.en.md`](uns-json-bridge-contract.en.md) (first slice implemented in `JsonBridgeCore`; see §10).
 
 ## 5. UDT (Template) schema governance & versioning (ADR-0005/0007)
 
