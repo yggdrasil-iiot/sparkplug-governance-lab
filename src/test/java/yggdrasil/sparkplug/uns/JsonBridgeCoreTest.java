@@ -195,13 +195,18 @@ class JsonBridgeCoreTest {
     @Test void scenario6_dataAfterNdeath_isRejectedUntilTheNextBirth() throws Exception {
         nbirth("E1", 0, 1000);
         core.onMessage("spBv1.0/G1/NDEATH/E1", wire(null, 2000, metric("bdSeq", MetricDataType.Int64, 0L)));
-        assertTrue(core.onMessage("spBv1.0/G1/NDATA/E1", wire(1L, 2001, metric("Rpm", MetricDataType.Int32, 1))).isEmpty());
+        List<Publication> rejected = core.onMessage("spBv1.0/G1/NDATA/E1", wire(1L, 2001, metric("Rpm", MetricDataType.Int32, 1)));
+        assertTrue(rejected.stream().allMatch(p -> p.topic().endsWith("/_status/state")), "no value published: " + rejected);
         nbirth("E1", 1, 3000);
         assertFalse(core.onMessage("spBv1.0/G1/NDATA/E1", wire(1L, 3001, metric("Rpm", MetricDataType.Int32, 2))).isEmpty());
     }
 
     @Test void dataBeforeAnyBirth_isRejected() throws Exception {
-        assertTrue(core.onMessage("spBv1.0/G1/NDATA/E1", wire(5L, 1000, metric("Rpm", MetricDataType.Int32, 1))).isEmpty());
+        List<Publication> out = core.onMessage("spBv1.0/G1/NDATA/E1", wire(5L, 1000, metric("Rpm", MetricDataType.Int32, 1)));
+        JsonNode st = json(only(out, "uns/v1/G1/E1/_status/state"));
+        assertEquals(1, out.size(), "only the status reports it, no value is published");
+        assertTrue(st.get("online").isNull(), "the bridge has seen no birth: online unconfirmed");
+        assertEquals(1, st.get("counters").get("dataWithoutBirth").asInt());
     }
 
     @Test void lateWillOfAnEarlierSession_isIgnored() throws Exception {

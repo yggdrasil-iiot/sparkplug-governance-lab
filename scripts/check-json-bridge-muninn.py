@@ -189,8 +189,8 @@ def judge(records, sha_a, sha_b, device=None, retained7=None):
           not any(stale(b, 'DIGEST_MISMATCH') for ph in ('9', '10') for m in MEMBERS for b in values(ph, m)))
 
     counters = [r['body'] for r in records if r['topic'] == STATUS and isinstance(r['body'], dict)]
-    check('every status reports seqGaps, rejectedSamples and notInBirth 0',
-          counters and all(s.get('counters') == {'seqGaps': 0, 'rejectedSamples': 0, 'notInBirth': 0} for s in counters))
+    check('every status reports seqGaps, rejectedSamples, notInBirth and dataWithoutBirth 0',
+          counters and all(s.get('counters') == {'seqGaps': 0, 'rejectedSamples': 0, 'notInBirth': 0, 'dataWithoutBirth': 0} for s in counters))
 
     allowed = {BASE + node + '/' + m for m in MEMBERS} | {STATUS, BRIDGE}
     topics = {r['topic'] for r in records}

@@ -45,6 +45,9 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
  *       {@code _status} carries {@code recovery} ({@code since}, {@code overdue}); after {@code recoveryMillis}
  *       {@link #tick()} republishes it with {@code overdue} true, and the field goes once the edge recovers; an
  *       edge last known offline (NDEATH, or a retained {@code online} false at restart) starts no recovery;</li>
+ *   <li>NDATA or DDATA without an accepted birth (an edge the bridge has no state for, an edge offline and not
+ *       recovering, a device after DDEATH) is still rejected and counted in {@code dataWithoutBirth}; {@code _status}
+ *       is republished at most once per {@link #STATUS_INTERVAL_MILLIS}, and {@link #tick()} sends a deferred one;</li>
  *   <li>control and definition metrics, historical values and v1-unsupported types are not published;</li>
  *   <li>input profiles from configuration ({@link EdgeProfile}, {@code generic} by default) and digest judgement of
  *       {@code governed_definition} against the allowed set: a {@code governed} edge whose definition is not
@@ -77,6 +80,8 @@ public final class JsonBridgeCore {
     public static final long DEFAULT_VANISH_MILLIS = 60_000;
     /** Default time an edge may wait for its certificate NBIRTH before the recovery is reported overdue: a bridge choice. */
     public static final long DEFAULT_RECOVERY_MILLIS = 30_000;
+    /** Least time between two {@code _status} messages that only report more DATA without a birth: a bridge choice. */
+    public static final long STATUS_INTERVAL_MILLIS = 1_000;
 
     private final String group;
     private final LongSupplier clock;
@@ -242,6 +247,7 @@ public final class JsonBridgeCore {
                 s.seqGaps = n.path("counters").path("seqGaps").asLong();
                 s.rejectedSamples = n.path("counters").path("rejectedSamples").asLong();
                 s.notInBirth = n.path("counters").path("notInBirth").asLong();
+                s.dataWithoutBirth = n.path("counters").path("dataWithoutBirth").asLong();
                 judge(p[0], s, null);   // members come with the certificate NBIRTH
             } else {
                 valuesByEdge.computeIfAbsent(p[0], k -> new ArrayList<>()).add(Map.entry(e.getKey(), (ObjectNode) n));
@@ -324,6 +330,7 @@ public final class JsonBridgeCore {
                 s.recoveryOverdue = true;   // contract §5: not recovered in time, raise the alarm level
                 out.add(status(e.getKey(), s));
             }
+            if (s.statusPending && clock.getAsLong() - s.statusAt >= STATUS_INTERVAL_MILLIS) out.add(status(e.getKey(), s));
         }
         return out;
     }
@@ -346,7 +353,11 @@ public final class JsonBridgeCore {
      */
     private List<Publication> sequenced(String edge, String type, String device, SparkplugBPayload payload) {
         EdgeState s = edges.get(edge);
-        if (s == null || !s.online || s.awaitingCertificate) return List.of();   // no accepted birth: reject
+        if (s == null || !s.online || s.awaitingCertificate) {   // no accepted birth: reject
+            boolean data = "NDATA".equals(type) || "DDATA".equals(type);
+            if (data && (s == null || s.recoverySince < 0)) return dataWithoutBirth(edge, s);   // a recovery reports itself
+            return List.of();
+        }
         List<Publication> out = new ArrayList<>(expire(edge, s));
         if (!s.confirmed || s.awaitingData) {   // first live message after certificate recovery
             s.confirmed = true;
@@ -522,6 +533,8 @@ public final class JsonBridgeCore {
             s.values.putAll(previous.values);
             s.rejectedSamples = previous.rejectedSamples;
             s.notInBirth = previous.notInBirth;
+            s.dataWithoutBirth = previous.dataWithoutBirth;
+            s.statusAt = previous.statusAt;
             s.vanished.putAll(previous.vanished);
         }
         candidates(s);
@@ -610,7 +623,8 @@ public final class JsonBridgeCore {
 
     private List<Publication> data(String edge, String device, SparkplugBPayload payload) {
         EdgeState s = edges.get(edge);
-        if (s == null || !s.online || s.deadDevices.contains(device)) return List.of();   // no accepted birth: reject
+        if (s == null || !s.online) return List.of();   // no accepted birth: reject
+        if (s.deadDevices.contains(device)) return dataWithoutBirth(edge, s);   // device after DDEATH, not born again
         if (s.blocked) {   // governed and not VERIFIED: this generation's values are blocked
             return quarantine ? values(edge, device, s, payload, false, true) : List.of();
         }
@@ -625,6 +639,24 @@ public final class JsonBridgeCore {
         out.add(status(edge, s));
         out.addAll(values);
         return out;
+    }
+
+    /**
+     * DATA rejected for want of an accepted birth: counted in {@code dataWithoutBirth}. {@code _status} goes out now
+     * unless one went out less than {@link #STATUS_INTERVAL_MILLIS} ago; {@link #tick()} then sends it later.
+     * An edge the bridge has no state for gets one (online unconfirmed), so its {@code _status} can report it.
+     */
+    private List<Publication> dataWithoutBirth(String edge, EdgeState s) {
+        if (s == null) {
+            s = placeholder();
+            edges.put(edge, s);
+        }
+        s.dataWithoutBirth++;
+        if (s.statusAt != Long.MIN_VALUE && clock.getAsLong() - s.statusAt < STATUS_INTERVAL_MILLIS) {
+            s.statusPending = true;
+            return List.of();
+        }
+        return List.of(status(edge, s));
     }
 
     /** The {@code governed_definition} value of an NBIRTH, or null. */
@@ -811,6 +843,8 @@ public final class JsonBridgeCore {
     }
 
     private Publication status(String edge, EdgeState s) {
+        s.statusAt = clock.getAsLong();
+        s.statusPending = false;
         ObjectNode n = JSON.createObjectNode();
         n.put("v", 1);
         EdgeProfile profile = profiles.getOrDefault(edge, EdgeProfile.DEFAULT);
@@ -836,6 +870,7 @@ public final class JsonBridgeCore {
         counters.put("seqGaps", s.seqGaps);
         counters.put("rejectedSamples", s.rejectedSamples);
         counters.put("notInBirth", s.notInBirth);
+        counters.put("dataWithoutBirth", s.dataWithoutBirth);
         return Publication.retained(statusTopic(edge), write(n));
     }
 
@@ -903,5 +938,8 @@ public final class JsonBridgeCore {
         boolean knownOffline;                   // last known offline (NDEATH, or retained online false at restart), no live message since
         long recoverySince = -1;                // waiting for the certificate NBIRTH since; -1 when not recovering
         boolean recoveryOverdue;                // recoveryMillis passed without it (contract §5 alarm)
+        long dataWithoutBirth;                  // NDATA/DDATA rejected for want of an accepted birth, outside a recovery
+        long statusAt = Long.MIN_VALUE;         // bridge clock of the last _status; MIN_VALUE before the first
+        boolean statusPending;                  // a counter changed since then and waits for STATUS_INTERVAL_MILLIS
     }
 }
