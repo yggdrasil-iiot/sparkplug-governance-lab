@@ -12,8 +12,8 @@ Sparkplug B 사양에서 엣지 노드는 세션 수립 시 단 1회의 `NBIRTH`
   - 브로커는 페이로드의 Sparkplug 의미론을 알지 못하므로, 노드가 기동된 이후 뒤늦게 구독을 시작한 지연 소비자(MES, 대시보드 등)는 메트릭 별칭(Alias) 매핑과 이전 상태를 수신하지 못합니다.
   - 소비자가 상태를 복원하려면 엣지 노드에 강제로 `Rebirth` 명령(NCMD)을 전송해야 하며, 이는 현장 제어망에 불필요한 네트워크 트래픽 급증(Storm)을 유발합니다.
 - **Sparkplug 인식(Sparkplug-Aware) 브로커 환경**:
-  - 브로커가 회선의 Sparkplug 페이로드를 파싱하여 최신 메트릭 상태 테이블을 메모리에 유지합니다.
-  - 신규 소비자가 구독을 등록하는 즉시 브로커가 합성된 가상 NBIRTH를 캐시에서 직접 주입하여, 엣지 노드에 대한 재발행 요청 없이 즉각적인 상태 복원(State-on-Connect)을 보장합니다.
+  - Aware 확장은 수신한 `NBIRTH`와 `DBIRTH` 원본 페이로드를 `$sparkplug/certificates/#` 아래에 Retained 인증서로 저장하며, 이후 들어오는 데이터로 갱신하지 않습니다.
+  - 인증서에는 birth 시점의 값이 들어 있고, `NDEATH`가 발행된 뒤에도 지워지지 않습니다(실측 결과: [ADR-0002 §3.1](../docs/adr/ADR-0002-late-joiner-state-on-connect.md)).
 
 ---
 
@@ -45,4 +45,10 @@ docker compose -f docker-compose.yml -f docker-compose.aware.yml up -d --force-r
 
 ```bash
 mvn -q exec:java -Dexec.mainClass=yggdrasil.sparkplug.LateJoinerExperiment
+```
+
+Aware 브로커(`docker compose -f docker-compose.yml -f docker-compose.aware.yml up -d --force-recreate`)를 기동한 상태에서 아래 명령으로 인증서 수명주기 실측(`AwareCertLifecycleExperiment`)을 실행합니다. 브로커 주소는 `-Dbroker=tcp://host:port` 옵션으로 바꿀 수 있습니다(기본값 `tcp://localhost:1883`).
+
+```bash
+mvn -q exec:java -Dexec.mainClass=yggdrasil.sparkplug.AwareCertLifecycleExperiment
 ```
