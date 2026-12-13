@@ -36,7 +36,7 @@ A bridge subscribes to `spBv1.0/{group}/#`, decodes, and republishes **retained 
 - This replaces "re-collect births via rebirth on restart, persist the alias cache" in the decision above. The bridge does not publish NCMD and recovers births from aware certificates (ADR-0002, follow-up of 2026-12-13). It does not maintain a persistent alias cache and rebuilds the cache on each generation.
 - This change is made because Muninn terminates its feed if rebirth re-verification fails. It prevents a non-Primary Host bridge from being able to stop the feed (ADR-0001).
 - The JSON topic path changes to `uns/v1/{group}/{edge}/{device}/{metricPath}` (namespace standard §4).
-- The first and second slices (`seq` ordering) of this contract are now implemented in `JsonBridgeCore` (`src/main/java/yggdrasil/sparkplug/uns/`); restart recovery, digest judgement, and input profiles are not implemented yet ([contract §10](../uns-json-bridge-contract.en.md)).
+- The first, second (`seq` ordering) and third (certificate recovery) slices of this contract are now implemented in `JsonBridgeCore` (`src/main/java/yggdrasil/sparkplug/uns/`); digest judgement, input profiles, and clearing vanished metrics are not implemented yet ([contract §10](../uns-json-bridge-contract.en.md)).
 
 ## Consequences
 

@@ -2,7 +2,7 @@
 
 > Status: draft v1 (2026-12-13)
 >
-> Output specification to be published by the governed Sparkplug→JSON bridge in ADR-0004. The first and second slices of this contract are now implemented in `JsonBridgeCore`. See §10 for what is implemented and what is not. *(Original Korean: [uns-json-bridge-contract.md](uns-json-bridge-contract.md))*
+> Output specification to be published by the governed Sparkplug→JSON bridge in ADR-0004. The first, second, and third slices of this contract are implemented in `JsonBridgeCore`. See §10 for what is implemented and what is not yet implemented. *(Original Korean: [uns-json-bridge-contract.md](uns-json-bridge-contract.md))*
 
 ## 1. Scope
 
@@ -186,15 +186,13 @@ The first slice of this contract is now implemented in the pure core `JsonBridge
 
 **Not implemented yet**
 - Input profiles (every edge runs as `generic`, so `_status.definition.result` is `UNCONFIGURED` or `MISSING` and nothing is blocked; `rejectedSamples` and `notInBirth` stay 0)
-- Detecting a `seq` reset without a birth (scenario 9, §10.1)
-- Bridge restart and reconnect recovery from aware certificates
 - Digest judgement against an allowed set
 - Clearing metrics or devices that vanish from a new birth (values of an earlier generation stay until overwritten; consumers compare `generation`)
 
 **Deviation**
 - When an NBIRTH carries no payload timestamp, the generation becomes `{edge}@untimed-{n}` with a bridge-local counter.
 
-Unit tests `JsonBridgeCoreTest` and `JsonValuesTest` (21 tests) send every payload through the Tahu encoder and decoder, covering §8 scenarios 1, 4, 5, 6, 14, 20, and 21. Scenario 13 is covered by a unit test of the status topic and payload and was also checked on a live HiveMQ CE broker: after a graceful close and after a killed process, a new subscriber receives a retained `{"v":1,"online":false}`. Scenarios 2 and 18 are covered only with synthetic input (metadata passed through unchanged; missing fields omitted). Scenarios 7 and 8 are covered in §10.1. The other scenarios are not implemented.
+Unit tests `JsonBridgeCoreTest` and `JsonValuesTest` (21 tests) send every payload through the Tahu encoder and decoder, covering §8 scenarios 1, 4, 5, 6, 14, 20, and 21. Scenario 13 is covered by a unit test of the status topic and payload and was also checked on a live HiveMQ CE broker: after a graceful close and after a killed process, a new subscriber receives a retained `{"v":1,"online":false}`. Scenarios 2 and 18 are covered only with synthetic input (metadata passed through unchanged; missing fields omitted). Scenarios 7 and 8 are covered in §10.1, and scenarios 9 to 12 in §10.2. The other scenarios are not implemented.
 
 ### 10.1 `seq` ordering (second slice)
 
@@ -212,6 +210,43 @@ The second slice adds per-edge `seq` ordering to `JsonBridgeCore`.
 
 The reorder window thresholds are a bridge choice rather than values taken from the Sparkplug specification. A gap is declared when more than 16 messages wait behind it, or when the oldest waiting message has waited 500 ms. Both limits are constructor parameters of `JsonBridgeCore`; the message limit must be in 1..127 so that it stays inside the half range. `SparkplugToJsonBridge` calls `JsonBridgeCore.tick()` on a timer every 100 ms, so a gap is declared even when the edge goes quiet.
 
-Not handled yet: a `seq` reset without a birth (scenario 9). Under the modulo rule, such a message is most likely dropped as late until the distance comes back into the ahead range, and the edge is not marked STALE. This is left for the certificate-recovery slice.
+A `seq` reset without a birth (scenario 9) is covered in §10.2.
 
 `JsonBridgeSeqTest` adds 12 tests using a manual clock, bringing the total with the earlier tests to 33. They cover scenario 7 (a gap declared after the window time and after the message limit, followed by recovery on the next sample) and scenario 8 (duplicate dropped, reordering inside the window, and 255 to 0 wrap). In a mutation check, switching ordering off in the core causes 6 of the new tests to fail, and removing the rule that keeps an earlier `DDEATH` reason causes 1 to fail. In a live check on a temporary HiveMQ CE broker, a synthetic edge sent NBIRTH, NDATA `seq` 1, and NDATA `seq` 3, then stayed silent; about 500 ms later the bridge published `_status` with `seqGaps` 1, both values as STALE (`SEQ_GAP`), and then the `seq` 3 value of `Rpm` as LIVE.
+
+### 10.2 Certificate recovery (third slice)
+
+The third slice adds recovery from aware certificates to `JsonBridgeCore` and `SparkplugToJsonBridge`. It covers a `seq` reset without a birth (scenario 9), bridge restart (scenario 10), an earlier session's DBIRTH certificate (scenario 11), restart after NDEATH (scenario 12), and broker reconnect.
+
+**Reset suspicion**
+- A `seq` that no reorder window explains is treated as a possible reset with a lost NBIRTH: either the message is more than the window message limit (16) behind the expected `seq`, or its `seq` is 0 or 1 and it is more than 16 ahead.
+- Messages behind by 16 or less are still dropped as duplicates, so the 255 to 0 wrap and reordering inside the window behave as before.
+- On a suspected reset, `counters.seqGaps` increments by 1, `_status` is published first with `ready` false (`online` stays true because live traffic is arriving), every LIVE value of the edge becomes STALE (`SEQ_GAP`) while values already STALE keep their reason, waiting messages are discarded, and DATA of the edge is dropped until a certificate arrives.
+- The core asks the wrapper to subscribe again to `$sparkplug/certificates/spBv1.0/{group}/NBIRTH/{edge}` and `.../DBIRTH/{edge}/+`, causing the broker to resend the retained certificates.
+- The contract's escalation when recovery takes too long is not implemented. If no certificate arrives (for example after a shortened `sparkplug.systopic.msgExpiry`), the edge stays STALE until a live NBIRTH.
+
+**Certificate rules**
+- The certificate NBIRTH decides the generation. If it matches the generation the bridge already knew (edge plus NBIRTH payload timestamp), the generation stays; if it differs, a new generation opens with the certificate's `bdSeq` and definition digest, and aliases and dead devices of the old session are cleared. In both cases, values stay STALE and `ready` stays false until live DATA arrives, and the expected `seq` is set from the first live DATA rather than from the certificate.
+- Certificates are applied only while an edge is recovering (bridge start, reconnect, or suspected reset). After a live NBIRTH or the first live DATA, certificates are ignored because the live birth they mirror has already been handled.
+- DBIRTH certificates wait until the edge's certificate NBIRTH is known. A DBIRTH certificate whose payload timestamp is strictly earlier than the certificate NBIRTH's is discarded and that device's DDATA is rejected until a live DBIRTH; an equal timestamp is valid. A valid DBIRTH certificate registers the device's metric aliases without publishing values. If either timestamp is missing, the DBIRTH certificate is accepted.
+- When only certificates have been seen since the bridge connected or reconnected, `_status` carries `online` as JSON `null` and `ready` as false (a certificate survives NDEATH, so it does not prove the edge is online). The first live message sets both `online` and `ready` to true.
+
+**Bridge restart**
+- Restart follows the order of §5: the wrapper subscribes to `uns/v1/{group}/#`, collects retained messages until none has arrived for 300 ms (at most 3 s), and then unsubscribes.
+- `JsonBridgeCore.restore` republishes, per edge, `_status` first (`online` `null`, `ready` false, with generation, `bdSeq`, definition digest, and `seqGaps` counter carried over) and then the LIVE values as STALE (`BRIDGE_RESTART`) without `seq`. Values already STALE keep their reason.
+- Only after this does the bridge publish `online:true` on `uns/v1/_bridge/{bridgeId}`, then subscribe to `$sparkplug/certificates/spBv1.0/{group}/#` before `spBv1.0/{group}/#`.
+
+**Broker reconnect**
+- Both MQTT clients use automatic reconnect.
+- When the subscribing client reconnects, `JsonBridgeCore.reconnected` handles it like a restart from in-memory state (LIVE values become STALE `BRIDGE_RESTART`, `online` is unconfirmed, and recovery waits for the certificate NBIRTH), and the wrapper subscribes again.
+- Output the publishing client cannot send yet waits in an ordered backlog and is sent after it reconnects; `online:true` on the bridge topic is published only after that backlog is empty.
+
+**Bridge choices and limits**
+- The reset suspicion rule (more than 16 behind the expected `seq`, or `seq` 0 or 1 and more than 16 ahead) is a bridge choice.
+- Representing unconfirmed `online` as JSON `null` is a bridge choice; the contract only says "unconfirmed".
+- Keeping the existing reason on values already STALE during restart (the same rule as for `SEQ_GAP`) is a bridge choice; the contract text says all topics.
+- A restarted stream that stays within 16 behind the expected `seq` cannot be distinguished from duplicates and is dropped until it catches up (the §5 limit that a `seq` matching by chance hides a lost birth).
+- A message arriving long after a large forward gap can raise a false suspicion; that costs one certificate round trip and the generation stays.
+- Measured on the live broker: with a fresh bridge, the aware extension's certificate NBIRTH arrived before the live NBIRTH, so one `_status` with `online` `null` appears before the live NBIRTH's `_status`.
+
+`JsonBridgeRecoveryTest` adds 12 tests, bringing the bridge suite to 45 tests in total. They cover scenario 9 (suspicion, new generation from a newer certificate, same generation kept, reordering and wrap unaffected, and live NBIRTH ending recovery), scenario 10 (restart output, DATA rejected before the certificate, alias restored from the DBIRTH certificate, and baseline from the first live DATA), scenario 11 (older DBIRTH certificate discarded and equal timestamp valid), scenario 12 (certificate does not make the edge online), reconnect, and certificates ignored outside recovery. In a mutation check, switching off reset suspicion fails 3 tests, removing the DBIRTH timestamp rule fails 1, not holding values STALE after a certificate fails 1, and having restart mark already STALE values fails 1. On a temporary HiveMQ CE broker with the Sparkplug Aware Extension 4.33.4, a live check verified three cases: in scenario 10, a second bridge instance republished the first instance's retained values as STALE (`BRIDGE_RESTART`), took the generation from the certificate with `online` `null`, and resolved an alias-only DDATA through the DBIRTH certificate to LIVE `seq` 3; in scenario 9, after `seq` 40 the edge sent `seq` 0, the bridge published `seqGaps` 1 and STALE (`SEQ_GAP`) values, subscribed to the edge's certificates again, kept the generation, and published `seq` 1 and 2 as LIVE; and on reconnect after a broker container restart, the STALE (`BRIDGE_RESTART`) output waited in the backlog until the publishing client reconnected, and the next live DATA brought the value back to LIVE.
