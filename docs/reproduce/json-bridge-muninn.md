@@ -115,7 +115,7 @@ gh workflow run json-bridge-gate.yml
 gh workflow run json-bridge-gate.yml -f muninn_ref=<ref> -f bifrost_ref=<ref>
 ```
 
-In a trial run on 2026-12-13 from the branch before merge on `ubuntu-latest`, the extension checksum matched and both gates passed all 19 checks. The whole job took about 9 minutes (about 4 minutes per gate). After the merge, `workflow_dispatch` run `49127109111` on `main` at commit `1fdc1d3` (2026-12-13) also passed both gates with 19 of 19 checks.
+In a trial run on 2026-12-13 from the branch before merge on `ubuntu-latest`, the extension checksum matched and both gates passed all 19 checks. The whole job took about 9 minutes (about 4 minutes per gate). After the merge, `workflow_dispatch` run `49127109111` on `main` at commit `1fdc1d3` (2026-12-13) also passed both gates with 19 of 19 checks. On 2026-12-14, the `json-bridge-gate` workflow dispatched on the hardening branch before merge at commit `14ef5b7` (run `49142898780`, `ubuntu-latest`) built Muninn at `ef2e686` and Bifrost at `b43dcde` with Maven. Both gates passed 24 of 24 checks with 11 of 11 tamperings caught; the job took about 7 minutes.
 
 ## What it does not cover
 
