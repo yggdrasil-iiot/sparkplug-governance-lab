@@ -41,6 +41,9 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
  *   <li>bridge restart and reconnect: retained output is republished STALE ({@code BRIDGE_RESTART}), the
  *       generation comes back from the certificate NBIRTH, DBIRTH certificates older than it are discarded,
  *       {@code online} stays unconfirmed and values stay STALE until live traffic arrives;</li>
+ *   <li>while an edge waits for its certificate NBIRTH (seq reset suspected, restart, reconnect), its
+ *       {@code _status} carries {@code recovery} ({@code since}, {@code overdue}); after {@code recoveryMillis}
+ *       {@link #tick()} republishes it with {@code overdue} true, and the field goes once the edge recovers;</li>
  *   <li>control and definition metrics, historical values and v1-unsupported types are not published;</li>
  *   <li>input profiles from configuration ({@link EdgeProfile}, {@code generic} by default) and digest judgement of
  *       {@code governed_definition} against the allowed set: a {@code governed} edge whose definition is not
@@ -70,12 +73,15 @@ public final class JsonBridgeCore {
     public static final long DEFAULT_WINDOW_MILLIS = 500;
     /** Default wait before a vanished metric is marked and again before it is cleared: a bridge choice. */
     public static final long DEFAULT_VANISH_MILLIS = 60_000;
+    /** Default time an edge may wait for its certificate NBIRTH before the recovery is reported overdue: a bridge choice. */
+    public static final long DEFAULT_RECOVERY_MILLIS = 30_000;
 
     private final String group;
     private final LongSupplier clock;
     private final int windowMessages;
     private final long windowMillis;
     private final long vanishMillis;
+    private final long recoveryMillis;
     private final Map<String, EdgeState> edges = new HashMap<>();
     private long untimedBirths;
     private final Set<String> certificateRequests = new java.util.LinkedHashSet<>();
@@ -104,6 +110,17 @@ public final class JsonBridgeCore {
 
     /** @param vanishMillis how long an earlier generation's metric may stay unconfirmed, and how long a vanished one stays STALE before it is cleared */
     public JsonBridgeCore(String group, LongSupplier clock, int windowMessages, long windowMillis, long vanishMillis, Map<String, EdgeProfile> profiles) {
+        this(group, clock, windowMessages, windowMillis, vanishMillis, DEFAULT_RECOVERY_MILLIS, profiles);
+    }
+
+    /**
+     * @param recoveryMillis how long an edge may wait for its certificate NBIRTH (seq reset suspected, bridge
+     *                       restart, broker reconnect) before {@link #tick()} reports the recovery overdue
+     */
+    public JsonBridgeCore(String group, LongSupplier clock, int windowMessages, long windowMillis, long vanishMillis,
+                          long recoveryMillis, Map<String, EdgeProfile> profiles) {
+        if (recoveryMillis <= 0) throw new IllegalArgumentException("recoveryMillis must be positive");
+        this.recoveryMillis = recoveryMillis;
         if (windowMessages < 1 || windowMessages > 127) throw new IllegalArgumentException("windowMessages must be 1..127");
         if (vanishMillis <= 0) throw new IllegalArgumentException("vanishMillis must be positive");
         this.vanishMillis = vanishMillis;
@@ -194,6 +211,7 @@ public final class JsonBridgeCore {
                 String device = v.getKey().substring(prefix.length()).split("/", 3)[1];
                 s.values.put(v.getKey(), new Value(device, v.getValue()));
             }
+            startRecovery(s);
             out.add(status(e.getKey(), s));
             out.addAll(stale(s, null, "BRIDGE_RESTART", true));
         }
@@ -216,6 +234,7 @@ public final class JsonBridgeCore {
             s.pending.clear();
             s.certNbirth = null;
             s.certDbirths.clear();
+            startRecovery(s);
             out.add(status(e.getKey(), s));
             out.addAll(stale(s, null, "BRIDGE_RESTART", true));
         }
@@ -246,14 +265,33 @@ public final class JsonBridgeCore {
         }
     }
 
-    /** Declares gaps whose reorder window has run out; call periodically (the MQTT wrapper does). */
+    /**
+     * Declares gaps whose reorder window has run out, marks and clears vanished metrics, and reports a recovery
+     * that has waited {@code recoveryMillis} for its certificate as overdue; call periodically (the MQTT wrapper does).
+     */
     public synchronized List<Publication> tick() {
         List<Publication> out = new ArrayList<>();
         for (Map.Entry<String, EdgeState> e : edges.entrySet()) {
             out.addAll(expire(e.getKey(), e.getValue()));
             out.addAll(vanish(e.getValue()));
+            EdgeState s = e.getValue();
+            if (s.recoverySince >= 0 && !s.recoveryOverdue && clock.getAsLong() - s.recoverySince >= recoveryMillis) {
+                s.recoveryOverdue = true;   // contract §5: not recovered in time, raise the alarm level
+                out.add(status(e.getKey(), s));
+            }
         }
         return out;
+    }
+
+    /** The edge starts waiting for its certificate NBIRTH (or a live NBIRTH). */
+    private void startRecovery(EdgeState s) {
+        s.recoverySince = clock.getAsLong();
+        s.recoveryOverdue = false;
+    }
+
+    private static void endRecovery(EdgeState s) {
+        s.recoverySince = -1;
+        s.recoveryOverdue = false;
     }
 
     /**
@@ -311,6 +349,7 @@ public final class JsonBridgeCore {
         s.certNbirth = null;
         s.certDbirths.clear();
         certificateRequests.add(edge);
+        startRecovery(s);
         List<Publication> out = new ArrayList<>();
         out.add(status(edge, s));
         out.addAll(stale(s, null, "SEQ_GAP", true));
@@ -358,6 +397,7 @@ public final class JsonBridgeCore {
         s.online = true;
         s.awaitingCertificate = false;
         s.awaitingData = true;
+        endRecovery(s);
         s.expectedSeq = -1;
         s.certNbirth = payload;
         applyCertificateDbirths(s);
@@ -580,6 +620,7 @@ public final class JsonBridgeCore {
         s.confirmed = true;
         s.awaitingCertificate = false;
         s.acceptCertificates = false;
+        endRecovery(s);
         s.pending.clear();   // messages still waiting for a gap belong to the session that just ended
         List<Publication> out = new ArrayList<>();
         out.add(status(edge, s));
@@ -715,6 +756,11 @@ public final class JsonBridgeCore {
         def.put("result", s.result != null ? s.result : s.definitionSha256 == null ? "MISSING" : "UNCONFIGURED");
         if (profile.ref() != null) def.put("ref", profile.ref());
         if (profile.version() != null) def.put("version", profile.version());
+        if (s.recoverySince >= 0) {   // waiting for the certificate NBIRTH; overdue once recoveryMillis passed
+            ObjectNode recovery = n.putObject("recovery");
+            recovery.put("since", s.recoverySince);
+            recovery.put("overdue", s.recoveryOverdue);
+        }
         ObjectNode counters = n.putObject("counters");
         counters.put("seqGaps", s.seqGaps);
         counters.put("rejectedSamples", s.rejectedSamples);
@@ -782,5 +828,7 @@ public final class JsonBridgeCore {
         boolean countersChanged;
         final Map<String, Long> candidates = new HashMap<>();   // earlier generation's topic -> deadline to be confirmed
         final Map<String, Long> vanished = new HashMap<>();     // STALE (NOT_IN_BIRTH) topic -> time it is cleared
+        long recoverySince = -1;                // waiting for the certificate NBIRTH since; -1 when not recovering
+        boolean recoveryOverdue;                // recoveryMillis passed without it (contract §5 alarm)
     }
 }

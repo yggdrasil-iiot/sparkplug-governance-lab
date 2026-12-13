@@ -81,7 +81,7 @@ The status topic is `uns/v1/{group}/{edge}/_status/state`, published as retained
 {"v":1,"profile":"governed","online":true,"ready":true,"generation":"E1@1765600000000","bdSeq":0,"definition":{"observedSha256":"9f2c…","allowed":["9f2c…","41ab…"],"result":"VERIFIED","ref":"line1-mixer","version":"2.27.0"},"counters":{"seqGaps":0,"rejectedSamples":0,"notInBirth":0}}
 ```
 
-`online` is the Sparkplug connection state, and `ready` indicates whether the data can be trusted. `ref` and `version` come from configuration.
+`online` is the Sparkplug connection state, and `ready` indicates whether the data can be trusted. `ref` and `version` come from configuration. While an edge is waiting for its certificate NBIRTH, `_status` also carries a `recovery` object with `since` (bridge clock time in epoch milliseconds when the wait began) and `overdue` (boolean). A `_status` without `recovery` means the edge is not waiting for a certificate.
 
 The bridge status topic is `uns/v1/_bridge/{bridgeId}` (retained), with `{"online": false}` set as the MQTT Will. Because retained `LIVE` values remain if the bridge terminates abnormally, consumers do not trust any `state` published by that bridge while this value is `false`.
 
@@ -190,7 +190,7 @@ The first slice of this contract is now implemented in the pure core `JsonBridge
 - Reporting the SHA-256 of `governed_definition`
 
 **Not implemented yet**
-- The optional quarantine topic and re-verification against a mounted registry (§10.3), and raising the alert level when recovery takes too long (§10.2)
+- The optional quarantine topic and re-verification against a mounted registry (§10.3)
 
 **Deviation**
 - When an NBIRTH carries no payload timestamp, the generation becomes `{edge}@untimed-{n}` with a bridge-local counter.
@@ -226,7 +226,7 @@ The third slice adds recovery from aware certificates to `JsonBridgeCore` and `S
 - Messages behind by 16 or less are still dropped as duplicates, so the 255 to 0 wrap and reordering inside the window behave as before.
 - On a suspected reset, `counters.seqGaps` increments by 1, `_status` is published first with `ready` false (`online` stays true because live traffic is arriving), every LIVE value of the edge becomes STALE (`SEQ_GAP`) while values already STALE keep their reason, waiting messages are discarded, and DATA of the edge is dropped until a certificate arrives.
 - The core asks the wrapper to subscribe again to `$sparkplug/certificates/spBv1.0/{group}/NBIRTH/{edge}` and `.../DBIRTH/{edge}/+`, causing the broker to resend the retained certificates.
-- The contract's escalation when recovery takes too long is not implemented. If no certificate arrives (for example after a shortened `sparkplug.systopic.msgExpiry`), the edge stays STALE until a live NBIRTH.
+- The contract's escalation when recovery takes too long is now implemented in `JsonBridgeCore` (§10.5). If no certificate NBIRTH arrives within `recoveryMillis` (default 30 s), `_status` is republished once with `recovery.overdue` set to `true`. The bridge does not resend certificate requests, and values stay STALE with their earlier reason.
 
 **Certificate rules**
 - The certificate NBIRTH decides the generation. If it matches the generation the bridge already knew (edge plus NBIRTH payload timestamp), the generation stays; if it differs, a new generation opens with the certificate's `bdSeq` and definition digest, and aliases and dead devices of the old session are cleared. In both cases, values stay STALE and `ready` stays false until live DATA arrives, and the expected `seq` is set from the first live DATA rather than from the certificate.
@@ -293,3 +293,15 @@ The fifth slice adds the rule for metrics and devices that vanish from a new bir
 - **Pause while offline, recovering, or blocked**: While the edge is offline (after NDEATH), recovering (certificates, waiting for live DATA), or blocked (`DIGEST_MISMATCH`), the bridge marks nothing as vanished because the values already say why they are STALE. A topic already marked vanished is still cleared when its wait is over.
 
 `JsonBridgeVanishTest` adds 8 tests with a manual clock, bringing the total to 64 bridge tests. They cover a metric left out of a new DBIRTH (marked and cleared once), an earlier-generation metric not refreshed in time, a vanished metric that comes back (not cleared), a device without a DBIRTH in the new generation, an NBIRTH that declares the metric (kept), an offline edge, a blocked edge, and the parameter check. In a mutation check, removing the DBIRTH rule fails 1 test, removing revival fails 1, marking while offline or blocked fails 2, and omitting removal of confirmed candidates fails 3. In a live check on a temporary HiveMQ CE broker, with the core's output published by a plain MQTT client and a 1 s wait, a new subscriber received `Level` retained as STALE (`NOT_IN_BIRTH`) after a DBIRTH without `Level`; after the wait, the empty retained message the core returned was published and a new subscriber no longer received `Level`, while `Temp` and `_status` remained.
+
+### 10.5 Recovery delay alarm (sixth slice)
+
+The sixth slice implements the §5 recovery delay alarm in `JsonBridgeCore`, raising the alarm level when an edge is not recovered within a set time after a suspected seq reset.
+
+- **Recovery start and status shape**: While an edge waits for its certificate NBIRTH — after a suspected seq reset, after a bridge restart (`JsonBridgeCore.restore`), or after a broker reconnect (`JsonBridgeCore.reconnected`) — its `_status` carries a `recovery` object with `since` (bridge clock time in epoch milliseconds when the wait began) and `overdue` (boolean), starting with `overdue` set to `false`.
+- **Overdue transition**: When `recoveryMillis` has passed and no certificate NBIRTH has arrived, `tick()` republishes `_status` once with `overdue` set to `true`. `since` keeps the original start time, and `ready` stays `false`.
+- **Ending recovery**: The wait ends, and `recovery` disappears from the next `_status`, when the certificate NBIRTH is applied, when a live NBIRTH arrives, or when an NDEATH of the current session arrives (the edge is then known to be offline, so nothing is left to recover). A `_status` without `recovery` means the edge is not waiting for a certificate.
+- **Timeout and bridge choices**: `recoveryMillis` is a constructor parameter of `JsonBridgeCore` (default 30 s, must be positive). `SparkplugToJsonBridge` uses the default, and its timer already calls `tick()` periodically. Because the contract only states that the alarm level is raised, the field name and shape `recovery {since, overdue}`, the 30 s default, and having two levels only (waiting, overdue) with no further steps are bridge choices. When overdue, the bridge does not resend certificate requests and does not change values; values stay STALE with their earlier reason.
+- **Limit**: After a bridge restart, every edge found in the retained output starts a recovery, including an edge that was already offline (whose retained `_status` had `online` set to `false`) and never comes back. Such an edge becomes overdue after 30 s and stays overdue until it sends a birth or its retained topics are removed.
+
+Adding `JsonBridgeRecoveryAlarmTest` (6 tests, manual clock) brings the bridge tests to 70, and `mvn test` now runs 171 tests. The tests cover a live session having no `recovery` with `tick()` reporting nothing; a seq reset adding `recovery` with `since`, staying not overdue one ms before `recoveryMillis`, turning overdue exactly at `recoveryMillis`, reporting once, and clearing on the certificate NBIRTH; a restart without a certificate turning overdue and clearing on a live NBIRTH (with `ready` then `true`); a reconnect receiving the certificate in time and never turning overdue; an NDEATH ending an active recovery; and the parameter check. In the mutation check, not ending the recovery on the certificate NBIRTH fails 2 tests, and not starting it on restart and reconnect fails 2 tests. In a live check on 2026-12-14 against an eclipse-mosquitto 2.1.2 broker (no Sparkplug Aware Extension, so no certificate ever arrives) holding a retained LIVE `_status` and a LIVE value for edge `E1`, `JsonBridgeMain` started and republished `_status` with `online` `null`, `ready` `false`, and `recovery.overdue` `false`, and the value as STALE (`BRIDGE_RESTART`); 30.07 s later it republished `_status` with `recovery.overdue` `true` and the same `since`.
