@@ -2,7 +2,7 @@
 
 > Status: draft v1 (2026-12-13)
 >
-> Output specification to be published by the governed Sparkplug→JSON bridge in ADR-0004. The first to fourth slices of this contract are implemented in `JsonBridgeCore`. See §10 for what is implemented and what is not yet implemented. *(Original Korean: [uns-json-bridge-contract.md](uns-json-bridge-contract.md))*
+> Output specification to be published by the governed Sparkplug→JSON bridge in ADR-0004. The first to fifth slices of this contract are implemented in `JsonBridgeCore`. See §10 for what is implemented and what is not yet implemented. *(Original Korean: [uns-json-bridge-contract.md](uns-json-bridge-contract.md))*
 
 ## 1. Scope
 
@@ -185,12 +185,12 @@ The first slice of this contract is now implemented in the pure core `JsonBridge
 - Reporting the SHA-256 of `governed_definition`
 
 **Not implemented yet**
-- Clearing metrics or devices that vanish from a new birth (values of an earlier generation stay until overwritten; consumers compare `generation`)
+- The optional quarantine topic and re-verification against a mounted registry (§10.3), and raising the alert level when recovery takes too long (§10.2)
 
 **Deviation**
 - When an NBIRTH carries no payload timestamp, the generation becomes `{edge}@untimed-{n}` with a bridge-local counter.
 
-Unit tests `JsonBridgeCoreTest` and `JsonValuesTest` (21 tests) send every payload through the Tahu encoder and decoder, covering §8 scenarios 1, 4, 5, 6, 14, 20, and 21. Scenario 13 is covered by a unit test of the status topic and payload and was also checked on a live HiveMQ CE broker: after a graceful close and after a killed process, a new subscriber receives a retained `{"v":1,"online":false}`. Scenarios 2 and 18 are covered only with synthetic input (metadata passed through unchanged; missing fields omitted). Scenarios 7 and 8 are covered in §10.1, scenarios 9 to 12 in §10.2, and scenarios 15 to 18 in §10.3. The other scenarios are not implemented.
+Unit tests `JsonBridgeCoreTest` and `JsonValuesTest` (21 tests) send every payload through the Tahu encoder and decoder, covering §8 scenarios 1, 4, 5, 6, 14, 20, and 21. Scenario 13 is covered by a unit test of the status topic and payload and was also checked on a live HiveMQ CE broker: after a graceful close and after a killed process, a new subscriber receives a retained `{"v":1,"online":false}`. Scenarios 2 and 18 are covered only with synthetic input (metadata passed through unchanged; missing fields omitted). Scenarios 7 and 8 are covered in §10.1, scenarios 9 to 12 in §10.2, scenarios 15 to 18 in §10.3, and scenario 19 in §10.4. Scenario 3 is not verified separately. Where the §8 table names Muninn as input, the checks in this document still used synthetic publishers.
 
 ### 10.1 `seq` ordering (second slice)
 
@@ -276,3 +276,15 @@ The fourth slice adds input profiles and digest judgement to `JsonBridgeCore` (s
 - Not implemented: re-verifying the definition bytes against a mounted registry (optional in §6) and the optional quarantine topic `uns/v1/_quarantine/...`.
 
 `JsonBridgeProfileTest` adds 11 tests, bringing the bridge suite to 56 tests in total. They cover scenario 15 (digest outside the set, `governed` without a set, NBIRTH without a definition, restart with a new set), scenario 16 (rollout with both digests, no `DIGEST_MISMATCH`, new member published), scenario 17 (sample without `Quality`, malformed `Quality`, missing `ua_statuscode`), `notInBirth` (unknown name, member with another type, name declared by DBIRTH), scenario 18 (`generic` publisher), and the configuration file with a manifest. In a mutation check, switching blocking off causes 4 tests to fail, switching the metadata check off causes 2 to fail, switching the `notInBirth` check off causes 1 to fail, and judging every digest as `VERIFIED` causes 3 to fail. A live check ran against a temporary HiveMQ CE broker with profiles loaded from a configuration file whose allowed digest set came from a `manifest.json`: an NBIRTH with the allowed definition produced `VERIFIED` and a `LIVE` value with `quality` 192; a sample without `Quality` raised `rejectedSamples` to 1 and republished the value as `STALE` (`MISSING_METADATA`); a rebirth with another definition produced `MISMATCH`, `ready` `false`, and the earlier value republished as `STALE` (`DIGEST_MISMATCH`) with its original digest, and the next sample was not published.
+
+### 10.4 Clearing vanished metrics (fifth slice)
+
+The fifth slice adds the rule for metrics and devices that vanish from a new birth (scenario 19) to `JsonBridgeCore`. The bridge marks a topic as vanished in two ways:
+
+- **Omitted from DBIRTH (way 1)**: When a DBIRTH leaves out a topic, the bridge immediately republishes every value topic of that device that the DBIRTH does not declare as STALE (`NOT_IN_BIRTH`) and marks it vanished. This also applies to a device rebirth inside the same generation.
+- **New-generation candidate timeout (way 2)**: At a new generation (a live NBIRTH, or a certificate NBIRTH that opens a new generation), the bridge treats every value topic of an earlier generation as a candidate. For any candidate that no birth of the new generation declares and no sample refreshes within `vanishMillis`, `tick()` republishes it as STALE (`NOT_IN_BIRTH`) and marks it vanished. This covers Muninn, whose NBIRTH declares no values (§2): its NDATA refreshes the topics, so they never become STALE. It also covers a device that gets no DBIRTH in the new generation.
+- **Clearing a vanished topic**: After `vanishMillis` elapses from when a topic was marked vanished, the bridge clears it with an empty retained message, unless a sample brings it back to LIVE before then.
+- **Wait as a bridge choice**: The wait `vanishMillis` is a bridge choice, passed as a constructor parameter of `JsonBridgeCore` (default 60 s, must be positive). `SparkplugToJsonBridge` uses the default.
+- **Pause while offline, recovering, or blocked**: While the edge is offline (after NDEATH), recovering (certificates, waiting for live DATA), or blocked (`DIGEST_MISMATCH`), the bridge marks nothing as vanished because the values already say why they are STALE. A topic already marked vanished is still cleared when its wait is over.
+
+`JsonBridgeVanishTest` adds 8 tests with a manual clock, bringing the total to 64 bridge tests. They cover a metric left out of a new DBIRTH (marked and cleared once), an earlier-generation metric not refreshed in time, a vanished metric that comes back (not cleared), a device without a DBIRTH in the new generation, an NBIRTH that declares the metric (kept), an offline edge, a blocked edge, and the parameter check. In a mutation check, removing the DBIRTH rule fails 1 test, removing revival fails 1, marking while offline or blocked fails 2, and omitting removal of confirmed candidates fails 3. In a live check on a temporary HiveMQ CE broker, with the core's output published by a plain MQTT client and a 1 s wait, a new subscriber received `Level` retained as STALE (`NOT_IN_BIRTH`) after a DBIRTH without `Level`; after the wait, the empty retained message the core returned was published and a new subscriber no longer received `Level`, while `Temp` and `_status` remained.
