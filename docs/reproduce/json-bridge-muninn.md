@@ -44,7 +44,7 @@ How the script runs:
 
 Notes on the processes and fixtures the gate sets up:
 
-- `yggdrasil.sparkplug.JsonBridgeMain` takes `[--recovery-millis=<n>] [--quarantine] <broker> <group> <bridgeId> [<profiles.json>]`, with options in any position; the gate passes no options, so it runs with the defaults (30 s recovery wait, quarantine off). Without a profiles file, every edge runs as `generic`. It exits `2` on a usage error or an unreadable configuration.
+- `yggdrasil.sparkplug.JsonBridgeMain` takes `[--window-messages=<n>] [--window-millis=<n>] [--vanish-millis=<n>] [--recovery-millis=<n>] [--quarantine] <broker> <group> <bridgeId> [<profiles.json>]`, with options in any position; the gate passes no options, so it runs with the defaults (reorder window 16 messages / 500 ms, 60 s vanish wait, 30 s recovery wait, quarantine off). Without a profiles file, every edge runs as `generic`. It exits `2` on a usage error or an unreadable configuration.
 - The gate builds its own registry pair in the layout Muninn verifies, without running Bifrost's provenance publisher: definition A copies Muninn's fixture `Line1-Mixer-1.0.0.json` as `recipe/Line1-Mixer/1.0.0/recipe-setpoints.yaml` with a `manifest.json` holding its SHA-256; definition B uses the same bytes with version `1.1.0` and a different `Temp` range.
 - `Bad`, `Uncertain`, and `Uncertain_LastUsableValue` samples come from Bifrost's `SimStatusWriter`, which writes the simulator's `Sim/<member>.StatusCode` control.
 

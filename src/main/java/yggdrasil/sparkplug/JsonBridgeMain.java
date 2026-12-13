@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.function.BiFunction;
 
 import yggdrasil.sparkplug.uns.EdgeProfile;
 import yggdrasil.sparkplug.uns.JsonBridgeCore;
@@ -13,21 +14,32 @@ import yggdrasil.sparkplug.uns.JsonBridgeCore;
  * Runs the Sparkplug-to-JSON bridge as a process until it is stopped.
  *
  * <pre>
- *   java yggdrasil.sparkplug.JsonBridgeMain [--recovery-millis=&lt;n&gt;] [--quarantine] &lt;broker&gt; &lt;group&gt; &lt;bridgeId&gt; [&lt;profiles.json&gt;]
+ *   java yggdrasil.sparkplug.JsonBridgeMain [--window-messages=&lt;n&gt;] [--window-millis=&lt;n&gt;] [--vanish-millis=&lt;n&gt;]
+ *       [--recovery-millis=&lt;n&gt;] [--quarantine] &lt;broker&gt; &lt;group&gt; &lt;bridgeId&gt; [&lt;profiles.json&gt;]
  * </pre>
  *
  * Without a configuration file every edge runs as {@code generic}; the file format is the one
  * {@link EdgeProfile#load(Path)} reads. {@code --recovery-millis} sets how long an edge may wait for its certificate
  * NBIRTH before its {@code _status} reports the recovery overdue (default
- * {@value JsonBridgeCore#DEFAULT_RECOVERY_MILLIS} ms). {@code --quarantine} publishes the values a {@code governed}
- * edge has blocked to the non-retained quarantine topic. Options may stand in any position. Exit code 2 on a usage
+ * {@value JsonBridgeCore#DEFAULT_RECOVERY_MILLIS} ms). {@code --window-messages} (1..127, default
+ * {@value JsonBridgeCore#DEFAULT_WINDOW_MESSAGES}) and {@code --window-millis} (default
+ * {@value JsonBridgeCore#DEFAULT_WINDOW_MILLIS} ms) set the seq reorder window, and {@code --vanish-millis} (default
+ * {@value JsonBridgeCore#DEFAULT_VANISH_MILLIS} ms) how long a vanished metric waits to be marked and again to be
+ * cleared. {@code --quarantine} publishes the values a {@code governed} edge has blocked to the non-retained
+ * quarantine topic. Options may stand in any position; each value must be a positive integer. Exit code 2 on a usage
  * error or an unreadable configuration.
  */
 public final class JsonBridgeMain {
 
-    static final String USAGE = "usage: JsonBridgeMain [--recovery-millis=<n>] [--quarantine] <broker> <group> <bridgeId> [<profiles.json>]";
-    private static final String RECOVERY = "--recovery-millis=";
+    static final String USAGE = "usage: JsonBridgeMain [--window-messages=<n>] [--window-millis=<n>] [--vanish-millis=<n>]"
+            + " [--recovery-millis=<n>] [--quarantine] <broker> <group> <bridgeId> [<profiles.json>]";
     private static final String QUARANTINE = "--quarantine";
+    /** Options taking a positive number, each applied to the settings parsed so far. */
+    private static final Map<String, BiFunction<JsonBridgeCore.Settings, Long, JsonBridgeCore.Settings>> NUMBERS = Map.of(
+            "--window-messages=", (s, v) -> s.withWindowMessages(v > Integer.MAX_VALUE ? 0 : v.intValue()),
+            "--window-millis=", JsonBridgeCore.Settings::withWindowMillis,
+            "--vanish-millis=", JsonBridgeCore.Settings::withVanishMillis,
+            "--recovery-millis=", JsonBridgeCore.Settings::withRecoveryMillis);
 
     private JsonBridgeMain() {
     }
@@ -40,10 +52,15 @@ public final class JsonBridgeMain {
         List<String> positional = new ArrayList<>();
         JsonBridgeCore.Settings settings = JsonBridgeCore.Settings.DEFAULTS;
         for (String a : args) {
-            if (a.startsWith(RECOVERY)) {
-                Long millis = positive(a.substring(RECOVERY.length()));
-                if (millis == null) return null;
-                settings = settings.withRecoveryMillis(millis);
+            String option = a.startsWith("--") && a.contains("=") ? a.substring(0, a.indexOf('=') + 1) : null;
+            if (option != null && NUMBERS.containsKey(option)) {
+                Long value = positive(a.substring(option.length()));
+                if (value == null) return null;
+                try {
+                    settings = NUMBERS.get(option).apply(settings, value);
+                } catch (IllegalArgumentException e) {
+                    return null;   // out of range, e.g. a reorder window over 127 messages
+                }
             } else if (a.equals(QUARANTINE)) {
                 settings = settings.withQuarantine(true);
             } else if (a.startsWith("--")) {
@@ -95,7 +112,8 @@ public final class JsonBridgeMain {
         }));
         bridge.connect(p.get(0));
         System.out.println("[BRIDGE] running: group " + p.get(1) + ", bridge " + p.get(2) + ", profiles " + profiles.keySet()
-                + ", recovery " + s.recoveryMillis() + " ms, quarantine " + (s.quarantine() ? "on" : "off"));
+                + ", window " + s.windowMessages() + " messages / " + s.windowMillis() + " ms, vanish " + s.vanishMillis()
+                + " ms, recovery " + s.recoveryMillis() + " ms, quarantine " + (s.quarantine() ? "on" : "off"));
         stopped.await();
     }
 }

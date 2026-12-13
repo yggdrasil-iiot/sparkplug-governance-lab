@@ -164,6 +164,18 @@ public final class JsonBridgeCore {
             if (recoveryMillis <= 0) throw new IllegalArgumentException("recoveryMillis must be positive");
         }
 
+        public Settings withWindowMessages(int messages) {
+            return new Settings(messages, windowMillis, vanishMillis, recoveryMillis, quarantine);
+        }
+
+        public Settings withWindowMillis(long millis) {
+            return new Settings(windowMessages, millis, vanishMillis, recoveryMillis, quarantine);
+        }
+
+        public Settings withVanishMillis(long millis) {
+            return new Settings(windowMessages, windowMillis, millis, recoveryMillis, quarantine);
+        }
+
         public Settings withRecoveryMillis(long millis) {
             return new Settings(windowMessages, windowMillis, vanishMillis, millis, quarantine);
         }
