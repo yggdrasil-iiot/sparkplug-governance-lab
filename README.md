@@ -48,7 +48,7 @@ flowchart LR
     class GATE,REG gov;
 ```
 
-- **사전 배포 단계 (Shift-Left)**: 엣지 노드가 배포되기 전, CI 게이트(`SchemaGate`)가 제안된 UDT 정의의 하위 호환성을 검증하여 파괴적 변경(Breaking Change)의 유입을 원천 차단합니다. 이 게이트의 현재 구현은 [Bifrost](https://github.com/yggdrasil-iiot/bifrost)에 있고, 이관 전 데모는 루트 165개 테스트 스위트 밖의 `legacy/pre-bifrost/` 모듈에 있습니다.
+- **사전 배포 단계 (Shift-Left)**: 엣지 노드 배포 전, `SchemaGate`는 제안된 UDT 정의를 등록된 정의와 비교합니다. 하위 호환성이 깨지면 종료 코드 `1`을 반환하므로(호환되면 `0`, 사용법이나 읽기 오류면 `2`), 이 게이트를 실행하는 CI 단계는 파괴적 변경(Breaking Change)에서 실패합니다. 게이트를 실행하는 파이프라인을 거치는 변경만 막습니다. 이 게이트의 현재 구현은 [Bifrost](https://github.com/yggdrasil-iiot/bifrost)에 있고, 이관 전 데모는 루트 165개 테스트 스위트 밖의 `legacy/pre-bifrost/` 모듈에 있습니다.
 - **런타임 관측 단계 (Observability)**: 런타임 모니터(`DriftMonitor`)가 현장에서 실제로 유통되는 NBIRTH 페이로드를 정본 레지스트리와 비교하여 미등록 타입, 버전 불일치, 멤버 드리프트를 상시 감지하고 피드백 루프를 형성합니다.
 
 ---
@@ -66,13 +66,13 @@ flowchart LR
 
 ## 4. 엔지니어링 모듈 및 핵심 해결 과제 (Modules & Solutions)
 
-본 저장소의 순수 로직 모듈 전체는 TDD(테스트 주도 개발)로 구축되었으며, 외부 브로커 없이 165개의 단위 테스트를 100% 통과합니다 (`mvn test`).
+외부 브로커 없이 `mvn test`로 165개 단위 테스트를 실행할 수 있으며 모두 통과합니다. `governance-ci` 워크플로는 모든 풀 리퀘스트에서 이 테스트를 실행합니다.
 
 | 모듈 | 기술적 해결 과제 및 구현 명세 | 관련 ADR |
 |------|--------------------------------|----------|
 | `schema` | **SemVer 기반 데이터 계약 레지스트리**<br>디스크 기반 UDT 스키마 저장소 및 호환성 판정 체계(`CompatMode`: FORWARD, BACKWARD, FULL, NONE). 분산 환경에서 지연 소비자를 보호하기 위해 기본값으로 FORWARD 호환성을 강제합니다.<br>*(참고: 현재 거버넌스는 [Bifrost](https://github.com/yggdrasil-iiot/bifrost)에 있고 이전 명령/스키마 데모는 루트 165개 테스트 스위트 밖의 별도 `legacy/pre-bifrost/` 모듈에 있습니다.)* | [ADR-0007](docs/adr/ADR-0007-schema-registry-gate.md) |
 | `spb40` | **Sparkplug 4.0 스키마-데이터 분리 프로토타입**<br>대규모 IIoT 환경의 대역폭 낭비를 해소하기 위해 제안된 스키마-데이터 분리([#608](https://github.com/eclipse-sparkplug/sparkplug/issues/608)) 실증. 완전한 UDT 정의는 영속(Retained) `DEFINITION` 토픽에 1회만 발행하고, 텔레메트리는 경량 `schemaRef`와 Alias 전용 메트릭만 전송합니다. 멤버별 엔지니어링 단위(`engUnit`, [#607](https://github.com/eclipse-sparkplug/sparkplug/issues/607)) 및 메트릭 품질(`quality`, [#603](https://github.com/eclipse-sparkplug/sparkplug/issues/603)) 속성을 지원합니다.<br>• **실측 결과**: 단일 NBIRTH 기준 **인라인 방식 328 B 대비 경량 분리 방식 162 B로 약 50% 페이로드 크기 절감**. 소비자 측 스키마 학습은 Retained 및 라이브 중복 전달에 대해 멱등하게 처리하며, 동일 schemaRef 재정의는 불변성 위반으로 플래그됩니다. | [ADR-0008](docs/adr/ADR-0008-schema-data-separation.md) |
-| `kafka` | **상태 기반 UNS→Kafka 브리지**<br>NBIRTH 상태로부터 Alias→Name 매핑 테이블을 복원하고 최신 관측값(LKV)을 누적하여 ISA-95 토픽으로 변환합니다.<br>• **핵심 통찰**: Sparkplug의 RBE(Report by Exception) 최신값 보존은 Kafka의 **로그 압축(Log Compaction)**과 동형(Isomorphic) 대응 관계(키 = 메트릭 정체성)를 이룹니다. 데이터 계약 위반 레코드는 메인 토픽 오염을 방지하기 위해 Dead Letter Queue(DLQ)로 즉시 격리 라우팅됩니다. | [ADR-0009](docs/adr/ADR-0009-uns-to-kafka-stateful-bridge.md) |
+| `kafka` | **상태 기반 UNS→Kafka 브리지**<br>NBIRTH 상태에서 Alias→Name 매핑 테이블을 복원하고 최신 관측값(LKV)을 누적하여 ISA-95 토픽으로 변환합니다.<br>• **핵심 통찰**: Sparkplug의 RBE(Report by Exception) 최신값 보존은 Kafka의 **로그 압축(Log Compaction)**과 동형(Isomorphic) 대응 관계(키 = 메트릭 정체성)를 이룹니다. 데이터 계약 위반 레코드는 메인 토픽 오염을 방지하기 위해 Dead Letter Queue(DLQ)로 즉시 격리 라우팅됩니다.<br>• **구현 범위**: 계층 인코딩 (A)의 노드 수준 메시지(NBIRTH/NDATA/NDEATH)만 구현하고 테스트했으며, 디바이스 수준 상태 처리는 구현하지 않았고 인코딩 (B)(Muninn 피드)는 범위 밖입니다(네임스페이스 표준 §2.2, 계약 §9). | [ADR-0009](docs/adr/ADR-0009-uns-to-kafka-stateful-bridge.md) |
 | `opcua` | **OPC UA 정보 모델 → Sparkplug UDT 매핑 및 손실 원장(Loss Ledger)**<br>Eclipse Milo를 통해 계층적 객체 모델을 브라우징하여 Sparkplug 단일 평면 UDT로 변환합니다. 서브타입 상속 및 `HasInterface` 다중 상속을 출처 메타데이터와 함께 평탄화합니다.<br>• **손실 원장**: OPC UA와 Sparkplug 간 타입 체계 불일치(DateTime 나노초 정밀도, StatusCode 비트 폭, NodeId 등)로 인한 변환 손실을 숨기지 않고 1급 산출물로 기록하며, 정밀 원본은 사이드 채널 프로퍼티(`ua_ticks`, `ua_statuscode`)로 온전히 보존합니다. | [ADR-0010](docs/adr/ADR-0010-opcua-udt-mapping.md) |
 | `acl` *(이관됨)* | **NCMD 제어 명령 2계층 심층 인가 (Layered Policy-as-Code)**<br>Sparkplug NCMD 토픽에는 구체적인 명령 이름이 포함되지 않으며 실제 명령 식별자는 페이로드 메트릭 내부에 존재합니다([eclipse-sparkplug/sparkplug#600](https://github.com/eclipse-sparkplug/sparkplug/issues/600)). 따라서 MQTT 브로커 수준의 토픽 ACL은 *노드 도달 가능성*만 제어할 수 있으며, 명령별·값별 인가는 페이로드 가시성을 확보한 엣지에서 직접 수행되어야 합니다. 단일 정책 파일(`command-policy.json`)로부터 엣지 인가 엔진, 브로커 ACL, CI 린트 게이트를 동시 투영합니다. JVM 내장 OPA/Rego(Wasm via Chicory) 평가를 지원합니다.<br>*(참고: 현재 거버넌스는 [Bifrost](https://github.com/yggdrasil-iiot/bifrost)에 있고 이전 명령/스키마 데모는 루트 165개 테스트 스위트 밖의 별도 `legacy/pre-bifrost/` 모듈에 있습니다.)* | [ADR-0011](docs/adr/ADR-0011-command-authorization.md) |
 | `drift` | **런타임 스키마 드리프트 감지 (수동 관측 모니터링)**<br>현장에서 유통되는 실시간 NBIRTH UDT 정의를 레지스트리의 단일 진실 원천(SSOT)과 수동 비교하여 미등록 타입, 버전 불일치, 멤버 변조를 실시간 감지하고 노후화 상태 및 거버넌스 건전성 메트릭을 발행합니다. | [ADR-0012](docs/adr/ADR-0012-runtime-drift-detection.md) |
@@ -106,14 +106,14 @@ flowchart LR
 - **지연 참여자(Late-Joiner) 상태 동기화 실험 (`LateJoinerExperiment`, [ADR-0002](docs/adr/ADR-0002-late-joiner-state-on-connect.md))**: 일반 MQTT 브로커와 Sparkplug 인식(Aware) 브로커 환경에서 뒤늦게 접속한 소비자가 최신 설비 상태를 수신하는 과정을 A/B 비교 테스트.
 - **기본 호스트 기반 저장 후 전달 (`StateStoreForwardDemo`, [ADR-0001](docs/adr/ADR-0001-primary-host-store-and-forward.md))**: Primary Host 연결 단절 시 엣지 노드의 로컬 버퍼링(Store) 및 세션 재수립 후 순차 전달(Forward) 메커니즘 실증.
 - **세션 탈취 플래핑 폭풍 실증 (`StolenSessionDemo`, [ADR-0006](docs/adr/ADR-0006-edge-node-id-uniqueness.md))**: 동일한 Client ID를 가진 두 노드가 동시 접속할 때 발생하는 상호 연결 해제/재접속 무한 루프(Flapping Storm)를 재현하고 식별자 유일성 규칙의 중요성 입증.
-- **Protobuf 불투명성 해소 브리지 (`JsonBridgeDemo`, [ADR-0004](docs/adr/ADR-0004-protobuf-opacity-json-bridge.md))**: 외부 비-Sparkplug 시스템용 실시간 JSON 변환 아이디어를 처음 시연하는 데모이며, 출력 계약 v1을 구현한 브리지는 4절의 `uns` 모듈입니다.
+- **Protobuf 불투명성 해소 브리지 (`JsonBridgeDemo`, [ADR-0004](docs/adr/ADR-0004-protobuf-opacity-json-bridge.md))**: 출력 계약 v1을 구현한 `uns` 모듈의 MQTT 측 브리지(`SparkplugToJsonBridge`)를 작은 엣지 노드와 함께 `tcp://localhost:1883`에서 띄우는 짧은 실행 예제입니다. 브리지 자체는 4절의 `uns` 모듈입니다.
 
 ---
 
 ## 6. 빠른 시작 및 빌드 가이드 (Getting Started)
 
 ### 환경 요구 사항
-- **Java**: OpenJDK 17 이상
+- **Java**: OpenJDK 17 이상 (`pom.xml`의 `maven.compiler.release` 17을 대상으로 빌드합니다. CI 워크플로는 JDK 21에서 실행되므로 JDK 17 자체에서의 빌드와 실행은 CI에서 확인하지 않습니다.)
 - **Build Tool**: Apache Maven 3.9 이상
 - **Container Runtime**: Docker Desktop 또는 Docker Engine (Compose 지원)
 
@@ -157,16 +157,22 @@ mvn -q exec:java -Dexec.mainClass=yggdrasil.sparkplug.DriftMonitorDemo
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.aware.yml up -d
-mvn -q exec:java -Dexec.mainClass=yggdrasil.sparkplug.JsonBridgeMain -Dexec.args="tcp://localhost:1883 Line1 lab-bridge profiles.json"
+mvn -q exec:java -Dexec.mainClass=yggdrasil.sparkplug.JsonBridgeMain -Dexec.args="tcp://localhost:1883 Line1 lab-bridge"
 ```
 
-특정 엣지에 `governed` 프로필과 허용 `manifest.json` 목록을 지정하려면 다음과 같은 프로필 JSON 파일을 전달합니다. `manifests` 경로는 프로필 파일이 있는 디렉터리를 기준으로 읽습니다.
+특정 엣지에 `governed` 프로필과 허용 `manifest.json` 목록을 지정하려면 프로필 JSON 파일을 직접 만듭니다. 이 저장소에는 `profiles.json`이 없습니다. `manifests` 경로는 프로필 파일이 있는 디렉터리를 기준으로 읽으며, 사용자가 준비한 레지스트리의 실제 매니페스트를 가리켜야 합니다.
 
 ```json
 {"edges": {"recipe-edge": {"profile": "governed", "manifests": ["registry/recipe/Line1-Mixer/1.0.0/manifest.json"]}}}
 ```
 
-Docker와 `muninn`, `bifrost` 형제 체크아웃이 있으면 실제 Muninn 입력(Bifrost OPC UA 시뮬레이터 → Muninn → HiveMQ CE Aware Extension → 브리지)으로 `scripts/check-json-bridge-muninn.py`의 19개 항목을 검증하는 E2E 게이트를 실행할 수 있습니다. 노드 경로(`NDATA`)와 `--device` 디바이스 경로(`DBIRTH`/`DDATA`)가 각각 약 4분 걸리며 Windows Docker Desktop과 Linux GitHub Actions(`json-bridge-gate`, `gh workflow run json-bridge-gate.yml`)에서 통과했고, 상세 절차는 [`docs/reproduce/json-bridge-muninn.md`](docs/reproduce/json-bridge-muninn.md)에 있습니다.
+위 JSON을 `profiles.json`으로 저장한 뒤 다음과 같이 인자로 전달합니다.
+
+```bash
+mvn -q exec:java -Dexec.mainClass=yggdrasil.sparkplug.JsonBridgeMain -Dexec.args="tcp://localhost:1883 Line1 lab-bridge profiles.json"
+```
+
+Docker와 `muninn`, `bifrost` 형제 체크아웃이 있으면 실제 Muninn 입력(Bifrost OPC UA 시뮬레이터 → Muninn → HiveMQ CE Aware Extension → 브리지)으로 `scripts/check-json-bridge-muninn.py`의 24개 항목을 검증하는 E2E 게이트를 실행할 수 있습니다. 이 검증을 통과하면 자체 시험(`scripts/check-json-bridge-muninn-selftest.py`)가 기록을 변조한 사본 11건이 모두 실패하는지 확인합니다. 노드 경로(`NDATA`)는 약 4분 걸리며, `--device` 디바이스 경로(`DBIRTH`/`DDATA`)는 60초 타임아웃을 한 번만 기다려 약 1분 덜 걸립니다. 두 경로 모두 2026-12-14에 Windows Docker Desktop과 Linux GitHub Actions(`json-bridge-gate`, `gh workflow run json-bridge-gate.yml`)에서 통과했습니다. 상세 절차는 [`docs/reproduce/json-bridge-muninn.md`](docs/reproduce/json-bridge-muninn.md)에 있습니다.
 
 ```bash
 bash scripts/run-json-bridge-muninn-gate.sh
