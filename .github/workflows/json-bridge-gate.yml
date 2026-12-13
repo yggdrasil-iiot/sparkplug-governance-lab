@@ -1,0 +1,81 @@
+name: json-bridge-gate
+
+# End-to-end JSON bridge gate with real Muninn input (docs/reproduce/json-bridge-muninn.md).
+# Manual only: it needs Docker, sibling checkouts of Muninn and Bifrost, and about 10 minutes.
+# It runs scripts/run-json-bridge-muninn-gate.sh twice, on the node path and with --device,
+# using the script's own mvn build of the bridge.
+
+on:
+  workflow_dispatch:
+    inputs:
+      muninn_ref:
+        description: Muninn branch, tag or commit
+        default: master
+      bifrost_ref:
+        description: Bifrost branch, tag or commit
+        default: main
+
+permissions:
+  contents: read
+
+env:
+  AWARE_VERSION: 4.33.4
+  AWARE_SHA256: e70014e239b41f896fb5f179f37dfbb1b92ff3933ffbf9e3b7ab8f404876ad39
+
+jobs:
+  gate:
+    name: JSON bridge gate (Muninn input)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: sparkplug-governance-lab
+      - uses: actions/checkout@v4
+        with:
+          repository: yggdrasil-iiot/muninn
+          ref: ${{ inputs.muninn_ref }}
+          path: muninn
+      - uses: actions/checkout@v4
+        with:
+          repository: yggdrasil-iiot/bifrost
+          ref: ${{ inputs.bifrost_ref }}
+          path: bifrost
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: build Muninn (target/muninn.jar)
+        run: mvn -B -ntp -DskipTests package
+        working-directory: muninn
+      - name: build Bifrost sim and heimdall jars
+        run: mvn -B -ntp -DskipTests -pl sim,heimdall -am package
+        working-directory: bifrost
+      - name: fetch the HiveMQ Sparkplug Aware Extension (Apache-2.0, not committed)
+        working-directory: sparkplug-governance-lab
+        run: |
+          zip="hivemq-sparkplug-aware-extension-$AWARE_VERSION.zip"
+          curl -fsSL -o "$RUNNER_TEMP/$zip" \
+            "https://github.com/hivemq/hivemq-sparkplug-aware-extension/releases/download/$AWARE_VERSION/$zip"
+          echo "$AWARE_SHA256  $RUNNER_TEMP/$zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/$zip" -d hivemq-extensions
+          test -f hivemq-extensions/hivemq-sparkplug-aware-extension/hivemq-extension.xml
+      - name: gate, node path
+        working-directory: sparkplug-governance-lab
+        run: bash scripts/run-json-bridge-muninn-gate.sh
+      - name: gate, device path (--device)
+        working-directory: sparkplug-governance-lab
+        run: bash scripts/run-json-bridge-muninn-gate.sh --device
+      - name: keep the gate logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: json-bridge-gate-logs
+          path: |
+            sparkplug-governance-lab/build/json-bridge-gate/logs
+            sparkplug-governance-lab/build/json-bridge-gate-device/logs
+          if-no-files-found: ignore

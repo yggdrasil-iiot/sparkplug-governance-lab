@@ -76,7 +76,29 @@ Tamper checks on the recorded device log behaved as expected: moving one `Rpm` v
 
 In the first gate's initial run (18 checks), `scripts/check-json-bridge-muninn.py` had a bug in the counters check (it looked for the counters at the top level of `_status`). After fixing the checker, the first run's recorded capture also passed, and modifying `NOT_IN_BIRTH`, quality `500`, `BRIDGE_RESTART`, or `MISMATCH` in a recorded log caused the checker to fail.
 
-Because Maven was not installed on the test machine, these runs compiled Muninn, the simulator, `SimStatusWriter`, and the bridge with `javac` from the same sources against the local Maven cache and passed them in via the classpath overrides (`MUNINN_CP`, `SIM_CP`, `HEIMDALL_CP`, `BRIDGE_CP`). The script's `mvn` build path was not run. The gate was run only on Windows with Docker Desktop.
+Because Maven was not installed on the test machine, these runs compiled Muninn, the simulator, `SimStatusWriter`, and the bridge with `javac` from the same sources against the local Maven cache and passed them in via the classpath overrides (`MUNINN_CP`, `SIM_CP`, `HEIMDALL_CP`, `BRIDGE_CP`). These local runs on Windows with Docker Desktop did not use the script's `mvn` build path. The GitHub Actions run below did, on Linux.
+
+## In GitHub Actions
+
+The `.github/workflows/json-bridge-gate.yml` workflow (`json-bridge-gate`) is manual only (`workflow_dispatch`); it does not run on pull requests or pushes because it needs Docker, sibling checkouts, and about 10 minutes. Optional inputs `muninn_ref` (default `master`) and `bifrost_ref` (default `main`) select the Muninn and Bifrost branch, tag, or commit to check out.
+
+Each run:
+
+- Checks out the lab, `yggdrasil-iiot/muninn`, and `yggdrasil-iiot/bifrost` side by side.
+- Builds `muninn.jar` and Bifrost's `sim` and `heimdall` jars with Maven (tests skipped).
+- Downloads the HiveMQ Sparkplug Aware Extension 4.33.4 release zip from its GitHub release (Apache-2.0), checks it against a pinned SHA-256, and unpacks it into `hivemq-extensions/` (not committed).
+- Runs `scripts/run-json-bridge-muninn-gate.sh` and then `scripts/run-json-bridge-muninn-gate.sh --device` without `BRIDGE_CP`, so the script builds the bridge with its own `mvn` path.
+- Uploads `build/json-bridge-gate/logs` and `build/json-bridge-gate-device/logs` as the `json-bridge-gate-logs` artifact, also when a step fails.
+
+Start it from the Actions tab or with the GitHub CLI:
+
+```bash
+gh workflow run json-bridge-gate.yml
+# optionally select specific refs:
+gh workflow run json-bridge-gate.yml -f muninn_ref=<ref> -f bifrost_ref=<ref>
+```
+
+In a trial run on 2026-12-13 from the branch before merge on `ubuntu-latest`, the extension checksum matched and both gates passed all 19 checks. The whole job took about 9 minutes (about 4 minutes per gate).
 
 ## What it does not cover
 
