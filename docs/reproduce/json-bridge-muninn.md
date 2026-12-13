@@ -33,7 +33,7 @@ bash scripts/run-json-bridge-muninn-gate.sh --device
 
 Expect `[GATE] PASS ... --device` and exit `0`. The plain run writes under `build/json-bridge-gate`; the `--device` run writes under `build/json-bridge-gate-device`.
 
-A full run takes about 4 minutes, mostly spent waiting twice for the bridge's default 60 s vanish timeout.
+A node-path run takes about 4 minutes, mostly waiting twice for the bridge's default 60 s vanish timeout (once before `Secret` is marked and once before it is cleared); a `--device` run waits once because the new `DBIRTH` marks `Secret` immediately.
 
 Notes on the processes and fixtures the gate sets up:
 
@@ -57,7 +57,7 @@ Each phase exercises the contract §8 scenario listed below:
 | 8 | Muninn births definition B while the bridge allows only A | 15 | `MISMATCH`, not ready, earlier values `STALE` (`DIGEST_MISMATCH`), no value of B published. |
 | 9–10 | Bridge is restarted allowing A and B; Muninn births A then B | 16 | `VERIFIED` for both A and B; no `DIGEST_MISMATCH`. |
 
-`--device` runs the same 11 phases and 19 checks on the device path (DBIRTH/DDATA). Phase 7 differs in timing: Muninn filters the non-conformant `Secret` sample out before the DBIRTH, so the new DBIRTH leaves `Secret` out and the bridge marks it `STALE` (`NOT_IN_BIRTH`) as soon as that DBIRTH arrives, not after the 60 s timeout; it still clears it 60 s later.
+`--device` runs the same 10 phases and 19 checks on the device path (DBIRTH/DDATA). Phase 7 differs in timing: Muninn filters the non-conformant `Secret` sample out before the DBIRTH, so the new DBIRTH leaves `Secret` out and the bridge marks it `STALE` (`NOT_IN_BIRTH`) as soon as that DBIRTH arrives, not after the 60 s timeout; it still clears it 60 s later.
 
 Every `_status` message reported `seqGaps`, `rejectedSamples`, and `notInBirth` as `0`.
 
@@ -98,7 +98,7 @@ gh workflow run json-bridge-gate.yml
 gh workflow run json-bridge-gate.yml -f muninn_ref=<ref> -f bifrost_ref=<ref>
 ```
 
-In a trial run on 2026-12-13 from the branch before merge on `ubuntu-latest`, the extension checksum matched and both gates passed all 19 checks. The whole job took about 9 minutes (about 4 minutes per gate).
+In a trial run on 2026-12-13 from the branch before merge on `ubuntu-latest`, the extension checksum matched and both gates passed all 19 checks. The whole job took about 9 minutes (about 4 minutes per gate). After the merge, `workflow_dispatch` run `49127109111` on `main` at commit `1fdc1d3` (2026-12-13) also passed both gates with 19 of 19 checks.
 
 ## What it does not cover
 

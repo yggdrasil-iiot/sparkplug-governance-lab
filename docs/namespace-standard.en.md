@@ -12,6 +12,8 @@ A Sparkplug B (3.0) UNS on HiveMQ + Ignition (+Cirrus Link). Covers: topic names
 
 Sparkplug's fixed 4 levels `spBv1.0/{group}/{msgtype}/{edge}[/{device}]` vs ISA-95's 6 (Enterprise/Site/Area/Line/Cell/Device).
 
+### 2.1 Hierarchy encoding rules
+
 - **Convention:** encode the upper hierarchy into `group_id` with a separator.
   - `group_id` = `"{Enterprise}:{Site}:{Area}"` (e.g. `Acme:Busan:Press`)
   - `edge_node_id` = `"{Line}:{Cell-or-Gateway}"` (e.g. `L1:GW3`)
@@ -25,7 +27,7 @@ Sparkplug's fixed 4 levels `spBv1.0/{group}/{msgtype}/{edge}[/{device}]` vs ISA-
 - Each namespace states which encoding it uses; consumers must not assume the other.
 - **OPC UA sources (ADR-0010):** when normalizing an OPC UA browse hierarchy (server-local `ns=` indices) into ISA-95 UNS paths, same-named BrowseNames differing only in namespace collide in the flat metric space → disambiguation required. NodeId→alias follows §6 + the ADR-0010 convention (flattening order `alias = i+1`; multi-server namespacing out of scope).
 
-### 2.1 Kafka egress mapping (extending across the IT boundary, ADR-0009)
+### 2.2 Kafka egress mapping (extending across the IT boundary, ADR-0009)
 
 When the UNS crosses into IT analytics (Kafka), the same ISA-95 mapping extends into topic names:
 
@@ -33,13 +35,14 @@ When the UNS crosses into IT analytics (Kafka), the same ISA-95 mapping extends 
 - **Message key** = `{device_id}/{metricPath}` for device metrics or `_node/{metricPath}` for node-level metrics (metric identity; `_node` is reserved in §3). → **A log-compacted topic becomes a last-known-value store**: Sparkplug RBE's current-state semantics (only changes are transmitted) are preserved by Kafka compaction. A consumer reading from the beginning recovers the latest value of every metric.
 - **Contract violations** (type mismatch / unknown metric, checked against the ADR-0007 registry) → **DLQ topic** `uns.dlq` (the main topic stays clean).
 - State: NBIRTH establishes initial state; NDEATH emits STALE tombstones (not key deletion — staleness is exposed as a value).
+- **Implemented scope**: The Kafka egress is implemented and tested only for node-level messages (`NBIRTH`/`NDATA`/`NDEATH`) in encoding (A). For device messages it maps the topic and key, but `UnsStateStore` keeps alias tables and last values per edge rather than per device: a `DBIRTH` replaces the edge's node state, `NDEATH` tombstones are written under `_node` keys even for device metrics, and a `DDEATH` marks every metric of the edge `STALE` under that device's keys. Metrics without an alias are skipped, and device-level state handling is not implemented.
 
 ## 3. Identifier naming convention (globally unique) (ADR-0006)
 
 - `group_id` / `edge_node_id` / `device_id` are **globally unique**; a central **registry** issues them and tracks ownership.
 - The derived **MQTT client-id is unique too** (= the `edge-{group}-{edge}` convention). A collision causes takeover → NDEATH storms.
 - Allowed: `[A-Za-z0-9_-]` within each level name; `:` is allowed only as the hierarchy separator in `group_id`, `edge_node_id`, and `device_id`. Whitespace, `/`, and MQTT wildcards (`+`, `#`) are forbidden.
-- Reserved `device_id`s: device IDs starting with `_` are reserved for the JSON bridge (`_node`, `_status`); the registry must not issue them.
+- Reserved `device_id`s: device IDs starting with `_` are reserved for the JSON bridge and the Kafka egress (`_node`, `_status`); the registry must not issue them.
 - Operate **flap detection/alerting** on the broker (frequent reconnects).
 
 ## 4. Metric naming & data contracts
