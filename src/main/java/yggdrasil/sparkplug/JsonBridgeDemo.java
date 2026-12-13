@@ -14,7 +14,7 @@ import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence;
 /**
  * Protobuf opacity vs JSON UNS bridge demo.
  * Edge (Sparkplug protobuf) → Bridge (decode + retained JSON republish) → a late plain-JSON
- * consumer subscribes to uns/# only and immediately reads retained current state
+ * consumer subscribes to uns/v1/# only and immediately reads retained current state
  * (contrast with the late-joiner blind scenario — JSON + retained gives state-on-connect).
  * Prerequisite: docker compose up -d.
  */
@@ -34,7 +34,7 @@ public class JsonBridgeDemo {
         node.publishData();
         Thread.sleep(800);
 
-        System.out.println("\n--- Late plain-JSON consumer subscribes to uns/# (no Sparkplug knowledge, cannot read protobuf) ---");
+        System.out.println("\n--- Late plain-JSON consumer subscribes to uns/v1/# (no Sparkplug knowledge, cannot read protobuf) ---");
         List<String> got = Collections.synchronizedList(new ArrayList<>());
         MqttClient jsonConsumer = new MqttClient(broker, "json-consumer", new MemoryPersistence());
         jsonConsumer.setCallback(new MqttCallback() {
@@ -47,7 +47,7 @@ public class JsonBridgeDemo {
         });
         MqttConnectOptions o = new MqttConnectOptions(); o.setCleanSession(true);
         jsonConsumer.connect(o);
-        jsonConsumer.subscribe("uns/" + group + "/#", 1);   // retained — current state delivered immediately on subscribe
+        jsonConsumer.subscribe("uns/v1/" + group + "/#", 1);   // retained — current state delivered immediately on subscribe
         Thread.sleep(1500);
 
         System.out.println("\n>>> [Observation] JSON consumer receives current state immediately from retained JSON");

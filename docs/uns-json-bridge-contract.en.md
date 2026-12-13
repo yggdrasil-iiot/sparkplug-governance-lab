@@ -2,7 +2,7 @@
 
 > Status: draft v1 (2026-12-13)
 >
-> Output specification to be published by the governed Sparkplug→JSON bridge in ADR-0004. The current `SparkplugToJsonBridge` does not yet implement this contract (it only resolves aliases and publishes `{"value":…}`). *(Original Korean: [uns-json-bridge-contract.md](uns-json-bridge-contract.md))*
+> Output specification to be published by the governed Sparkplug→JSON bridge in ADR-0004. The first slice of this contract is now implemented in `JsonBridgeCore`. See §10 for what is implemented and what is not. *(Original Korean: [uns-json-bridge-contract.md](uns-json-bridge-contract.md))*
 
 ## 1. Scope
 
@@ -112,6 +112,7 @@ The bridge does not publish NCMD or STATE. It is not a Primary Host, and because
 Limitations:
 - If `seq` coincidentally matches the expected value after a missed birth, the bridge cannot detect the generation change.
 - Because input QoS is 0, output QoS 1 is not an end-to-end guarantee.
+- Tahu's `MetricBuilder` stamps the build time as the metric timestamp unless the publisher sets `.timestamp(null)`, and the decoder returns `null` only when the wire carries no timestamp. Muninn sets `.timestamp(null)` when the OPC UA source time is absent. A publisher that keeps the default sends its build time as `sourceTime`, and the bridge cannot tell the difference.
 
 ## 6. Definition digest evaluation
 
@@ -135,7 +136,7 @@ Limitations:
 
 ## 8. Verification scenarios
 
-The list below consists of gate candidates not yet implemented. The setup is Muninn or a synthetic Tahu publisher → HiveMQ CE with Sparkplug Aware Extension → bridge → JSON observer. Because running two Muninn instances on the same edge causes a client ID collision, a synthetic publisher is required to test device collisions, `seq` injection, and `generic` input.
+The list below consists of gate candidates. §10 lists the scenarios the first slice covers. The setup is Muninn or a synthetic Tahu publisher → HiveMQ CE with Sparkplug Aware Extension → bridge → JSON observer. Because running two Muninn instances on the same edge causes a client ID collision, a synthetic publisher is required to test device collisions, `seq` injection, and `generic` input.
 
 | # | Scenario | Input | Expected |
 | --- | --- | --- | --- |
@@ -167,3 +168,30 @@ The broker certificate behavior in scenarios 10–12 has already been measured (
 
 - The Kafka egress key uses the cell name at the node level (namespace standard §2.1). Because this differs from `_node`, it is not yet decided whether to unify the logical identifier or migrate Kafka keys.
 - It is not yet decided whether to maintain the legacy `uns/{group}/{edge}/{metricPath}` path alongside during transition.
+
+## 10. Implementation status (first slice)
+
+The first slice of this contract is now implemented in the pure core `JsonBridgeCore` (package `yggdrasil.sparkplug.uns`, with `JsonValues` for value representation). `SparkplugToJsonBridge` only wires MQTT: it decodes each message, passes it to the core, and publishes the returned messages. Its publish client sets a retained Will `{"v":1,"online":false}` on `uns/v1/_bridge/{bridgeId}`, publishes `{"v":1,"online":true}` on connect, and publishes `online:false` on a graceful close.
+
+**Implemented**
+- `uns/v1/{group}/{edge}/{device|_node}/{metricPath}` topics
+- Value messages with the §4 fields and value representation rules
+- `_status` published before values
+- A `generation` per NBIRTH
+- NDEATH and DDEATH republishing values as STALE with the last value and no `seq`
+- Rejecting DATA without an accepted birth (before any NBIRTH, after NDEATH, and for a device after DDEATH until its DBIRTH)
+- Ignoring an NDEATH whose `bdSeq` differs from the current NBIRTH
+- Not publishing control and definition metrics, `is_historical` values, Bytes/structured types, and names containing `+` or `#`
+- Reporting the SHA-256 of `governed_definition`
+
+**Not implemented yet**
+- Input profiles (every edge runs as `generic`, so `_status.definition.result` is `UNCONFIGURED` or `MISSING` and nothing is blocked; counters stay 0)
+- `seq` gap handling and the reordering window
+- Bridge restart and reconnect recovery from aware certificates
+- Digest judgement against an allowed set
+- Clearing metrics or devices that vanish from a new birth (values of an earlier generation stay until overwritten; consumers compare `generation`)
+
+**Deviation**
+- When an NBIRTH carries no payload timestamp, the generation becomes `{edge}@untimed-{n}` with a bridge-local counter.
+
+Unit tests `JsonBridgeCoreTest` and `JsonValuesTest` (21 tests) send every payload through the Tahu encoder and decoder, covering §8 scenarios 1, 4, 5, 6, 14, 20, and 21. Scenario 13 is covered by a unit test of the status topic and payload and was also checked on a live HiveMQ CE broker: after a graceful close and after a killed process, a new subscriber receives a retained `{"v":1,"online":false}`. Scenarios 2 and 18 are covered only with synthetic input (metadata passed through unchanged; missing fields omitted). The other scenarios are not implemented.

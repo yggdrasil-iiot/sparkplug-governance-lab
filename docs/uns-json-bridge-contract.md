@@ -2,7 +2,7 @@
 
 > 상태: 초안 v1 (2026-12-13)
 >
-> ADR-0004의 governed Sparkplug→JSON 브리지가 발행할 출력 규격이다. 현재 `SparkplugToJsonBridge`는 이 계약을 아직 구현하지 않았다(별칭을 해소해 `{"value":…}`만 발행한다). 영문 번역본은 [`uns-json-bridge-contract.en.md`](uns-json-bridge-contract.en.md)이다.
+> ADR-0004의 governed Sparkplug→JSON 브리지가 발행할 출력 규격이다. 이 계약의 1차 범위는 `JsonBridgeCore`에 구현되어 있다. 구현된 항목과 아직 구현하지 않은 항목은 §10을 참고한다. 영문 번역본은 [`uns-json-bridge-contract.en.md`](uns-json-bridge-contract.en.md)이다.
 
 ## 1. 범위
 
@@ -112,6 +112,7 @@ Aware 인증서 활용(2026-12-13 실측, ADR-0002 §3.1):
 한계:
 - birth 유실 뒤 `seq`가 우연히 기대값과 맞으면 브리지는 세대 교체를 감지하지 못한다.
 - 입력 QoS가 0이므로 출력 QoS 1은 종단 간 보장이 아니다.
+- 발행 측이 `.timestamp(null)`을 지정하지 않으면 Tahu의 `MetricBuilder`에서 빌드 시각이 메트릭 타임스탬프로 채워지며, 전송된 메시지에 타임스탬프가 없을 때만 디코더 반환값이 `null`이 된다. Muninn에서는 OPC UA 소스 시각이 없을 때 `.timestamp(null)`을 지정한다. 기본값을 그대로 두면 빌드 시각이 `sourceTime`으로 전송되며, 브리지에서는 차이를 구분할 수 없다.
 
 ## 6. 정의 digest 판정
 
@@ -135,7 +136,7 @@ Aware 인증서 활용(2026-12-13 실측, ADR-0002 §3.1):
 
 ## 8. 검증 시나리오
 
-아래 목록은 아직 구현하지 않은 게이트 후보이다. 구성은 Muninn 또는 합성 Tahu 발행자 → Sparkplug Aware Extension을 적용한 HiveMQ CE → 브리지 → JSON 관측기이다. 한 엣지에 Muninn 인스턴스 둘을 띄우면 클라이언트 ID가 충돌하므로 디바이스 충돌, `seq` 주입, `generic` 입력 검증에는 합성 발행자가 필요하다.
+아래 목록은 게이트 후보이다. 1차 범위에서 확인한 시나리오는 §10에 적었다. 구성은 Muninn 또는 합성 Tahu 발행자 → Sparkplug Aware Extension을 적용한 HiveMQ CE → 브리지 → JSON 관측기이다. 한 엣지에 Muninn 인스턴스 둘을 띄우면 클라이언트 ID가 충돌하므로 디바이스 충돌, `seq` 주입, `generic` 입력 검증에는 합성 발행자가 필요하다.
 
 | # | 시나리오 | 입력 | 기대 |
 | --- | --- | --- | --- |
@@ -167,3 +168,30 @@ Aware 인증서 활용(2026-12-13 실측, ADR-0002 §3.1):
 
 - Kafka egress 키는 노드 수준에서 셀 이름을 쓴다(네임스페이스 표준 §2.2). `_node`와 다르므로 논리 식별자를 통일할지와 Kafka 키를 이관할지는 아직 정하지 않았다.
 - 전환 기간에 기존 `uns/{group}/{edge}/{metricPath}` 경로를 함께 유지할지는 아직 정하지 않았다.
+
+## 10. 구현 상태 (1차 범위)
+
+이 계약의 1차 범위는 순수 코어 `JsonBridgeCore`(`yggdrasil.sparkplug.uns` 패키지, 값 표현은 `JsonValues`)에 구현되어 있다. `SparkplugToJsonBridge`에는 MQTT 연동만 두며, 수신 메시지를 디코딩해 코어에 전달하고 반환된 메시지를 발행한다. 발행 클라이언트에는 `uns/v1/_bridge/{bridgeId}`의 retained Will로 `{"v":1,"online":false}`가 설정되며, 연결 시 `{"v":1,"online":true}`를, 정상 종료 시 `online:false`를 발행한다.
+
+**구현함**
+- `uns/v1/{group}/{edge}/{device|_node}/{metricPath}` 토픽으로 발행한다.
+- 값 메시지에 §4 필드와 값 표현 규칙을 적용한다.
+- `_status`를 값 메시지보다 먼저 발행한다.
+- NBIRTH마다 `generation`을 새로 부여한다.
+- NDEATH와 DDEATH 수신 시 마지막 값을 `seq` 없이 STALE 상태로 재발행한다.
+- 수락된 birth가 없는 상태(NBIRTH 이전, NDEATH 이후, 디바이스는 DDEATH 이후 다음 DBIRTH 이전)의 DATA는 거부한다.
+- 현재 NBIRTH와 `bdSeq`가 다른 NDEATH는 무시한다.
+- 제어·정의 메트릭, `is_historical` 값, Bytes/구조체 타입, `+` 또는 `#`가 포함된 이름은 발행하지 않는다.
+- `governed_definition`의 SHA-256을 보고한다.
+
+**아직 구현하지 않음**
+- 입력 프로필(모든 엣지에 `generic`이 적용되므로 `_status.definition.result`는 `UNCONFIGURED` 또는 `MISSING`이 되고 차단되는 항목은 없으며, 카운터는 0으로 유지된다)
+- `seq` 누락 처리와 재정렬 창
+- aware 인증서 기반 브리지 재시작 및 재연결 복구
+- 허용 집합 기준 digest 판정
+- 새 birth에서 사라진 메트릭이나 디바이스 정리(이전 `generation`의 값은 덮어쓰일 때까지 남으며, 소비 측에서 `generation`을 비교한다)
+
+**계약과의 차이**
+- NBIRTH 페이로드에 타임스탬프가 없으면 브리지 로컬 카운터를 붙여 `generation`이 `{edge}@untimed-{n}`이 된다.
+
+단위 테스트 `JsonBridgeCoreTest`와 `JsonValuesTest`(21개)에서는 모든 페이로드가 Tahu 인코더와 디코더를 거치며, §8 시나리오 1, 4, 5, 6, 14, 20, 21을 검증한다. 시나리오 13은 상태 토픽과 페이로드 단위 테스트로 검증했고, 실제 HiveMQ CE 브로커에서도 정상 종료 뒤와 프로세스 강제 종료 뒤에 새 구독자가 retained `{"v":1,"online":false}`를 수신함을 확인했다. 시나리오 2와 18은 합성 입력으로만 검증했다(메타데이터가 변경 없이 전달되고 누락된 필드는 생략된다). 나머지 시나리오는 아직 구현하지 않았다.
