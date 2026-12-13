@@ -81,7 +81,7 @@ Muninn README와 소스를 기준으로 정리한 전제이다.
 {"v":1,"profile":"governed","online":true,"ready":true,"generation":"E1@1765600000000","bdSeq":0,"definition":{"observedSha256":"9f2c…","allowed":["9f2c…","41ab…"],"result":"VERIFIED","ref":"line1-mixer","version":"2.27.0"},"counters":{"seqGaps":0,"rejectedSamples":0,"notInBirth":0}}
 ```
 
-`online`은 Sparkplug 연결 상태이고 `ready`는 데이터를 신뢰할 수 있는지 나타낸다. `ref`와 `version`은 설정에서 가져온다.
+`online`은 Sparkplug 연결 상태이고 `ready`는 데이터를 신뢰할 수 있는지 나타낸다. `ref`와 `version`은 설정에서 가져온다. 엣지가 인증서 NBIRTH를 기다리는 동안에는 `_status`에 `recovery` 객체(`since`: 브리지 시계 기준 대기 시작 시각의 에포크 밀리초, `overdue`: 기한 초과 여부)가 실린다. `recovery`가 없으면 인증서를 기다리지 않는 상태이다.
 
 브리지 상태 토픽은 `uns/v1/_bridge/{bridgeId}`(retained)이며 MQTT Will로 `{"online": false}`를 설정한다. 브리지가 비정상 종료해도 retained `LIVE` 값이 남으므로 이 값이 `false`인 동안 소비자는 그 브리지가 발행한 모든 `state`를 신뢰하지 않는다.
 
@@ -190,7 +190,7 @@ Aware 인증서 활용(2026-12-13 실측, ADR-0002 §3.1):
 - `governed_definition`의 SHA-256을 보고한다.
 
 **아직 구현하지 않음**
-- 선택 사항인 격리 토픽과 마운트한 레지스트리 재검증(§10.3), 복구가 늦어질 때의 경보 수준 상향(§10.2)
+- 선택 사항인 격리 토픽과 마운트한 레지스트리 재검증(§10.3)
 
 **계약과의 차이**
 - NBIRTH 페이로드에 타임스탬프가 없으면 브리지 로컬 카운터를 붙여 `generation`이 `{edge}@untimed-{n}`이 된다.
@@ -226,7 +226,7 @@ birth 없이 `seq`가 초기화되는 경우(시나리오 9)는 §10.2에서 다
 - 기대 `seq`보다 16 이하로 뒤처진 메시지는 기존과 같이 중복으로 폐기되므로, 255에서 0으로의 순환과 재정렬 창 내부의 재정렬 동작은 변하지 않는다.
 - 초기화가 의심되면 `counters.seqGaps`가 1 증가하고, `ready`가 false인 `_status`가 먼저 발행된다(실시간 트래픽이 수신 중이므로 `online`은 true로 유지된다). 엣지의 모든 LIVE 값은 STALE(`SEQ_GAP`)로 전환되며, 이미 STALE인 값은 기존 사유 그대로 유지된다. 대기 중인 메시지는 폐기되고, 인증서가 도착할 때까지 엣지의 DATA는 모두 폐기된다.
 - 코어는 래퍼 측에 `$sparkplug/certificates/spBv1.0/{group}/NBIRTH/{edge}`와 `.../DBIRTH/{edge}/+` 재구독을 전달하며, 다시 구독하면 retained 인증서가 재전송된다.
-- 복구가 길어질 때의 계약의 경보 수준 상향은 구현되지 않았다. `sparkplug.systopic.msgExpiry`가 짧아진 경우처럼 인증서가 도착하지 않으면, 실시간 NBIRTH가 수신될 때까지 엣지는 STALE 상태로 남는다.
+- 복구가 길어질 때의 경보 수준 상향은 `JsonBridgeCore`에 구현되었다(§10.5). `recoveryMillis`(기본 30초) 안에 인증서 NBIRTH가 도착하지 않으면 `_status`를 `recovery.overdue`가 `true`인 상태로 한 번 다시 발행한다. 브리지는 인증서 요청을 다시 보내지 않으며, 값은 기존 사유의 STALE 상태로 남는다.
 
 **인증서 규칙**
 - 세대는 인증서 NBIRTH를 기준으로 정해진다. 브리지에 이미 기록된 세대(엣지와 NBIRTH 페이로드 타임스탬프의 조합)와 같으면 기존 세대가 유지된다. 다르면 인증서의 `bdSeq`와 정의 digest로 새 세대가 열리고, 이전 세션의 별칭과 종료된 디바이스 기록은 비워진다. 두 경우 모두 실시간 DATA가 도착할 때까지 값은 STALE, `ready`는 false로 유지되며, 기대 `seq`는 인증서가 아니라 첫 실시간 DATA를 기준으로 설정된다.
@@ -293,3 +293,15 @@ birth 없이 `seq`가 초기화되는 경우(시나리오 9)는 §10.2에서 다
 - **오프라인·복구·차단 중 보류**: 엣지가 오프라인(NDEATH 이후), 복구 중(인증서, 실시간 DATA 대기), 차단 상태(`DIGEST_MISMATCH`)일 때 브리지는 어떤 토픽도 사라진 상태로 표시하지 않는다. 값 자체가 이미 STALE인 이유를 알려 주기 때문이다. 다만 브리지는 이미 표시한 토픽은 대기 시간이 끝나면 그대로 지운다.
 
 수동 시계를 쓰는 `JsonBridgeVanishTest`(8개 테스트)를 추가해 브리지 테스트는 총 64개이다. 이 테스트는 새 DBIRTH에서 빠진 메트릭(표시 후 한 번만 지움), 제때 샘플이 갱신하지 않은 이전 세대 메트릭, 다시 돌아온 사라진 메트릭(지우지 않음), 새 세대에 DBIRTH가 없는 디바이스, 메트릭을 선언한 NBIRTH(유지), 오프라인 엣지, 차단 상태 엣지, 매개변수 검사를 다룬다. 변이 검사에서는 DBIRTH 규칙을 빼면 1개, 복귀 처리를 빼면 1개, 오프라인이나 차단 중에 표시하게 두면 2개, 확인된 후보 제거를 빼면 3개 테스트가 실패한다. 임시 HiveMQ CE 브로커에서 일반 MQTT 클라이언트가 코어 출력을 발행하고 대기 시간을 1초로 둔 실제 동작 확인에서는 `Level`이 빠진 DBIRTH 뒤에 새 구독자가 `Level`을 STALE(`NOT_IN_BIRTH`) retained 메시지로 받았고, 대기 시간이 지난 뒤 코어가 내보낸 빈 retained 메시지를 발행하자 새 구독자는 더 이상 `Level`을 받지 않았으며 `Temp`와 `_status`는 남아 있었다.
+
+### 10.5 복구 지연 경보 (6차 범위)
+
+6차 범위는 `JsonBridgeCore`에 §5의 복구 지연 경보(초기화 의심 후 정해진 시간 안에 엣지가 복구되지 않으면 경보 수준을 높이는 규칙)를 구현한다.
+
+- **복구 시작과 상태 표시**: 초기화가 의심되거나 브리지 재시작(`JsonBridgeCore.restore`), 브로커 재연결(`JsonBridgeCore.reconnected`)로 엣지가 인증서 NBIRTH를 기다리는 동안 `_status`에 `recovery` 객체가 실린다. `recovery`는 대기를 시작한 브리지 시계 시각(에포크 밀리초)인 `since`와 불리언 `overdue`를 담으며, 처음에는 `overdue`가 `false`이다.
+- **기한 초과와 재발행**: 인증서 NBIRTH 없이 `recoveryMillis`가 지나면 `tick()`이 `overdue`를 `true`로 바꾼 `_status`를 한 번 다시 발행한다. `since`는 대기 시작 시각을 유지하고 `ready`는 `false`로 남는다.
+- **복구 종료**: 인증서 NBIRTH가 적용되거나, 실시간 NBIRTH가 오거나, 현재 세션의 NDEATH가 도착하면(엣지가 오프라인으로 확인되어 더 복구할 것이 없다) 대기가 끝난다. 다음 `_status`에서 `recovery`가 사라지며, `recovery`가 없는 `_status`는 인증서를 기다리지 않는 상태이다.
+- **대기 시간과 브리지 선택**: `recoveryMillis`는 `JsonBridgeCore`의 생성자 매개변수이다(기본값 30초, 양수여야 한다). `SparkplugToJsonBridge`는 기본값을 쓰며, 기존 타이머가 이미 `tick()`을 주기적으로 호출한다. 계약은 경보 수준을 높인다는 점만 정하므로 `recovery {since, overdue}`의 이름과 형태, 30초 기본값, 추가 단계 없이 대기·초과 두 단계만 두는 점은 브리지의 선택이다. 기한이 지나도 브리지는 인증서 요청을 다시 보내지 않으며, 값은 기존 사유의 STALE 상태로 그대로 둔다.
+- **한계**: 브리지 재시작 뒤 retained 출력에서 찾은 모든 엣지가 복구를 시작한다. 이미 오프라인이던 엣지(retained `_status`가 `online` `false`)가 돌아오지 않아도 30초 뒤 기한 초과 상태가 되며, birth를 보내거나 retained 토픽이 삭제될 때까지 그 상태로 남는다.
+
+수동 시계를 쓰는 `JsonBridgeRecoveryAlarmTest`(6개 테스트)를 추가해 브리지 테스트는 총 70개이며, `mvn test`는 이제 171개 테스트를 실행한다. 이 테스트는 실시간 세션에서 `recovery`가 없고 `tick()`이 아무것도 알리지 않는 경우, 초기화 의심 뒤 `since`가 실리고 `recoveryMillis` 1 ms 전에는 초과되지 않았다가 정확히 도달한 시점에 한 번만 초과를 알린 뒤 인증서 NBIRTH로 해제되는 경우를 검증한다. 또한 인증서 없는 재시작 뒤 기한 초과가 실시간 NBIRTH로 해제되어 `ready`가 `true`가 되는 경우, 재연결 뒤 제한 시간 안에 인증서가 도착해 초과되지 않는 경우, 복구 중 NDEATH가 대기를 끝내는 경우, 매개변수 검증도 다룬다. 변이 검증에서는 인증서 NBIRTH에서 복구를 끝내지 않으면 2개 테스트가 실패하고, 재시작과 재연결에서 복구를 시작하지 않으면 2개 테스트가 실패한다. 2026-12-14에는 Sparkplug Aware Extension이 없어 인증서가 오지 않는 eclipse-mosquitto 2.1.2 브로커에 엣지 `E1`의 retained LIVE `_status`와 LIVE 값을 두고 실동작을 확인했다. `JsonBridgeMain`이 시작되자 `_status`는 `online` `null`, `ready` `false`, `recovery.overdue` `false`로, 값은 STALE(`BRIDGE_RESTART`)로 다시 발행되었다. 30.07초 뒤에는 같은 `since`에 `recovery.overdue`가 `true`인 `_status`가 다시 발행되었다.
