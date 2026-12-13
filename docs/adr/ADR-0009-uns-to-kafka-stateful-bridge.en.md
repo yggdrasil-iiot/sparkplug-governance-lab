@@ -27,6 +27,8 @@ An enterprise UNS has to cross from the OT boundary (Sparkplug/MQTT, report-by-e
 
 Production UNS→Kafka is typically Confluent + Avro + Schema Registry; this PoC is self-contained with JSON + the file registry of ADR-0007. The compaction demo runs single-node KRaft / single partition. **No seq reordering / out-of-order NDATA handling** (MQTT ordering assumed). At-least-once (exactly-once out of scope). Stated in the demo banner and here.
 
+The Kafka egress is implemented and tested only for node-level messages (`NBIRTH`/`NDATA`/`NDEATH`) in encoding (A). For device messages it maps the topic and key, but `UnsStateStore` keeps alias tables and last values per edge rather than per device: a `DBIRTH` replaces the edge's node state, `NDEATH` tombstones are written under `_node` keys even for device metrics, and a `DDEATH` marks every metric of the edge `STALE` under that device's keys. Metrics without an alias are skipped, and device-level state handling is not implemented. The DLQ is a single uncompacted topic, `uns.dlq`, whose records carry the group and edge in the value; its key is not an identifier because node keys `_node/{metric}` repeat across cells.
+
 ## Consequences
 
 - Governance: alias resolution, last-known state, contracts, and the namespace are carried first-class across the IT boundary; violations are quarantined in the DLQ.

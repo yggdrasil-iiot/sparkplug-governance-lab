@@ -40,7 +40,7 @@ Muninn README와 소스를 기준으로 정리한 전제이다.
 ## 4. 토픽과 값 메시지
 
 - 토픽은 `uns/v1/{group}/{edge}/{device}/{metricPath}`이다.
-- 디바이스 계층은 항상 둔다. 현재 규칙 `uns/{group}/{edge}/{metricPath}`에서는 두 디바이스의 같은 메트릭이 서로 덮어쓴다. 노드 수준 메트릭은 디바이스 자리에 `_node`를 쓴다. `_`로 시작하는 디바이스 ID(`_node`, `_status` 등)는 예약되어 있다.
+- 디바이스 계층은 항상 둔다. 1차 범위 이전 규칙 `uns/{group}/{edge}/{metricPath}`에서는 두 디바이스의 같은 메트릭이 서로 덮어쓴다. 노드 수준 메트릭은 디바이스 자리에 `_node`를 쓴다. `_`로 시작하는 디바이스 ID(`_node`, `_status` 등)는 예약되어 있다.
 - 경로에 `v1`을 넣는 이유는 페이로드 버전만으로 토픽 구조 변경을 알릴 수 없고, 구조를 바꾸면 기존 `uns/` 구독이 깨지기 때문이다.
 - 식별자 안의 `:`은 그대로 유지한다(네임스페이스 표준 §2).
 - 값 메시지는 토픽당 retained 메시지 1건이며 QoS 1로 발행한다.
@@ -169,9 +169,10 @@ Aware 인증서 활용(2026-12-13 실측, ADR-0002 §3.1):
 결정됨 (2026-12-14):
 - **Kafka egress 노드 수준 키**: 노드 수준 메트릭의 키를 `{cell}/{metricPath}`에서 예약 식별자 `_node/{metricPath}`로 바꾸고, 디바이스 메트릭은 `{device_id}/{metricPath}`를 유지한다. 네임스페이스 표준 §3은 셀 이름과 같은 `device_id`를 막지 않지만 `_`로 시작하는 `device_id`는 발급하지 않으므로 충돌을 없애고 JSON 브리지(`uns/v1/{group}/{edge}/_node/...`)와 규칙을 맞춘다. `TopicMapper.map`은 `_`로 시작하는 `device_id`를 거부하며, 키 소비처는 이 랩의 `UnsToKafkaDemo`와 테스트뿐이고 데모 데이터만 있어 별도 키 마이그레이션은 하지 않는다.
 - **레거시 `uns/{group}/{edge}/{metricPath}` 경로**: `uns/v1/...`와 함께 유지하지 않는다. 브리지 첫 슬라이스 이후 이 경로로 발행하는 코드가 없고(전환은 ADR-0004 §4.1에 기록됨), 조직 저장소 중 구독하는 곳도 없으며, ADR-0004 §2에는 2026-06 실험 기록으로만 남긴다. 네임스페이스 표준의 `uns/#` 읽기 ACL은 `uns/v1/...`도 포함한다.
+- **Kafka egress의 계층 인코딩 (B)**: Kafka egress는 네임스페이스 표준 §2.1의 계층 인코딩 (A)와 노드 수준 메시지만 지원하며, 인코딩 (B)와 Muninn 피드는 범위 밖이다(2026-12-14 결정). Kafka에서 (B)를 필요로 하는 소비자가 없으며, 현재 Kafka 소비자는 이 랩의 `UnsToKafkaDemo`와 테스트뿐이다. `TopicMapper.map`이 (B) 토픽을 받아도 Kafka 경로는 별칭 없는 메트릭을 건너뛰고(Muninn은 별칭을 보내지 않는다), 상태를 디바이스별이 아니라 엣지별로 보관하며, `governed_definition` 검사도 없어 JSON 브리지가 이미 하는 일을 반복하고 `VERIFIED` 게이트를 우회한다. 나중에 Muninn 데이터를 Kafka에서 써야 하는 소비자가 생기면, 어느 소비자가 필요로 하는지, ISA-95 형식의 Kafka 토픽 이름이 필요한지, 거버넌스를 통과한 최신 상태만 필요한지 거부 레코드와 전이도 필요한지의 세 가지 사실로 결정한다.
 
 미결:
-- **Kafka egress의 계층 인코딩 (B) 지원**: `TopicMapper.map`은 네임스페이스 표준 §2.1의 인코딩 (A)(`group_id` = `Ent:Site:Area`, `edge_node_id` = `Line:Cell`)만 받아들이고 다른 토픽은 거부한다. 따라서 `device_id`에 계층을 담는 인코딩 (B) 기반 Muninn 피드(예: 그룹 `Line1`, 엣지 `recipe-edge`)는 Kafka로 내보낼 수 없다. 인코딩 (B)에서 Kafka 토픽과 키를 지원할지, 지원한다면 어떻게 도출할지는 아직 결정되지 않았다.
+- 없음.
 
 ## 10. 구현 상태
 
@@ -194,7 +195,7 @@ Aware 인증서 활용(2026-12-13 실측, ADR-0002 §3.1):
 **계약과의 차이**
 - NBIRTH 페이로드에 타임스탬프가 없으면 브리지 로컬 카운터를 붙여 `generation`이 `{edge}@untimed-{n}`이 된다.
 
-단위 테스트 `JsonBridgeCoreTest`와 `JsonValuesTest`(21개)에서는 모든 페이로드가 Tahu 인코더와 디코더를 거치며, §8 시나리오 1, 4, 5, 6, 14, 20, 21을 검증한다. 시나리오 13은 상태 토픽과 페이로드 단위 테스트로 검증했고, 실제 HiveMQ CE 브로커에서도 정상 종료 뒤와 프로세스 강제 종료 뒤에 새 구독자가 retained `{"v":1,"online":false}`를 수신함을 확인했다. 시나리오 2와 18은 합성 입력으로만 검증했다(메타데이터가 변경 없이 전달되고 누락된 필드는 생략된다). 시나리오 7과 8은 §10.1에서, 시나리오 9~12는 §10.2에서, 시나리오 15~18은 §10.3에서, 시나리오 19는 §10.4에서 다룬다. `scripts/run-json-bridge-muninn-gate.sh` 게이트는 2026-12-13에 실제 Muninn 입력으로 노드 경로(NDATA)와 `--device` 모드의 디바이스 경로(DBIRTH/DDATA) 양쪽에서 시나리오 2, 3, 5, 10, 13, 14, 15, 16, 19도 검증했다. 절차와 기록은 `docs/reproduce/json-bridge-muninn.md`에 정리했다. 시나리오 1, 6, 18, 20은 `--hierarchy` 사용 여부와 무관하게 Muninn이 그 입력을 만들 수 없어 단위 테스트의 합성 발행자 검증으로 남는다. 시나리오 1은 한 엣지에 디바이스 둘이 필요하지만 Muninn 프로세스 하나는 디바이스 하나만 발행하고 둘은 클라이언트 ID가 충돌하며, 시나리오 6은 NDEATH 뒤 다음 NBIRTH 전의 DATA가 필요하지만 Muninn은 NDEATH를 발행하고 연결을 끊는다. 시나리오 18은 `Quality` 없는 샘플이 필요하지만 Muninn은 항상 `Quality`와 `ua_statuscode`를 붙이고, 시나리오 20은 DDEATH가 필요하지만 Muninn은 DDEATH를 보내지 않는다.
+단위 테스트 `JsonBridgeCoreTest`와 `JsonValuesTest`(21개)에서는 모든 페이로드가 Tahu 인코더와 디코더를 거치며, §8 시나리오 1, 4, 5, 6, 14, 20, 21을 검증한다. 시나리오 13은 상태 토픽과 페이로드 단위 테스트로 검증했고, 실제 HiveMQ CE 브로커에서도 정상 종료 뒤와 프로세스 강제 종료 뒤에 새 구독자가 retained `{"v":1,"online":false}`를 수신함을 확인했다. 시나리오 2와 18의 전체 필드 집합(메타데이터가 변경 없이 전달되고 누락된 필드는 생략된다)은 합성 단위 테스트로 검증한다. Muninn 게이트는 시나리오 2에 한해 실제 Muninn 입력에서 Uncertain `Rpm`이 품질 `192`와 `uaStatusCode` `0x40000000`을 유지하는지 확인하며, 시나리오 18은 합성 입력으로만 검증한다. 시나리오 7과 8은 §10.1에서, 시나리오 9~12는 §10.2에서, 시나리오 15~18은 §10.3에서, 시나리오 19는 §10.4에서 다룬다. `scripts/run-json-bridge-muninn-gate.sh` 게이트는 2026-12-13에 실제 Muninn 입력으로 노드 경로(NDATA)와 `--device` 모드의 디바이스 경로(DBIRTH/DDATA) 양쪽에서 시나리오 2, 3, 5, 10, 13, 14, 15, 16, 19도 검증했다. 절차와 기록은 `docs/reproduce/json-bridge-muninn.md`에 정리했다. 시나리오 1, 6, 18, 20은 `--hierarchy` 사용 여부와 무관하게 Muninn이 그 입력을 만들 수 없어 단위 테스트의 합성 발행자 검증으로 남는다. 시나리오 1은 한 엣지에 디바이스 둘이 필요하지만 Muninn 프로세스 하나는 디바이스 하나만 발행하고 둘은 클라이언트 ID가 충돌하며, 시나리오 6은 NDEATH 뒤 다음 NBIRTH 전의 DATA가 필요하지만 Muninn은 NDEATH를 발행하고 연결을 끊는다. 시나리오 18은 `Quality` 없는 샘플이 필요하지만 Muninn은 항상 `Quality`와 `ua_statuscode`를 붙이고, 시나리오 20은 DDEATH가 필요하지만 Muninn은 DDEATH를 보내지 않는다.
 
 ### 10.1 `seq` 순서 처리 (2차 범위)
 
