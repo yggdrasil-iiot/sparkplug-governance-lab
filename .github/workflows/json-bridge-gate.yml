@@ -1,13 +1,18 @@
 name: json-bridge-gate
 
 # End-to-end JSON bridge gate with real Muninn input (docs/reproduce/json-bridge-muninn.md).
-# Manual only: it needs Docker, sibling checkouts of Muninn and Bifrost, and about 10 minutes.
+# Not on pull requests or pushes: it needs Docker, sibling checkouts of Muninn and Bifrost, and about
+# 10 minutes. It runs when dispatched and once a week on main (Monday 03:17 UTC), so a change in Muninn
+# or Bifrost that breaks the gate shows up within a week. A scheduled run has no inputs, so it uses the
+# default refs below.
 # It runs scripts/run-json-bridge-muninn-gate.sh twice, on the node path and with --device,
 # using the script's own mvn build of the bridge. Muninn and Bifrost follow the refs given (by
 # default their main branches); each gate's logs/versions.txt records the commits, image digests
 # and tool versions it ran with. Actions are pinned to commit SHAs.
 
 on:
+  schedule:
+    - cron: '17 3 * * 1'
   workflow_dispatch:
     inputs:
       muninn_ref:
@@ -37,13 +42,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: yggdrasil-iiot/muninn
-          ref: ${{ inputs.muninn_ref }}
+          ref: ${{ inputs.muninn_ref || 'master' }}
           path: muninn
           persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: yggdrasil-iiot/bifrost
-          ref: ${{ inputs.bifrost_ref }}
+          ref: ${{ inputs.bifrost_ref || 'main' }}
           path: bifrost
           persist-credentials: false
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
