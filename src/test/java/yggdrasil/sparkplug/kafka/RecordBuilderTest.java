@@ -38,7 +38,16 @@ class RecordBuilderTest {
         Emission e = es.get(0);
         assertTrue(e.dlq());
         assertEquals("uns.dlq", e.topic());
+        assertEquals("uns.Acme.Busan.Press.L1.GW3/_node/Rpm", e.key(), "source topic before the metric identity");
         assertFalse(e.violations().isEmpty());
+    }
+
+    @Test void dlqKeys_ofTwoCells_stayApart() {
+        List<ResolvedMetric> bad = List.of(new ResolvedMetric("Rpm", "String", "ERR", Quality.GOOD));
+        Emission gw3 = builder.build(addr(), motor(), bad, 3L, 100L).get(0);
+        Emission gw4 = builder.build(mapper.map("spBv1.0/Acme:Busan:Press/NDATA/L1:GW4"), motor(), bad, 3L, 100L).get(0);
+        assertEquals(gw3.topic(), gw4.topic(), "one shared DLQ topic");
+        assertNotEquals(gw3.key(), gw4.key());
     }
 
     @Test void nullContract_passesThroughToMain() {

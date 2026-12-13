@@ -60,6 +60,41 @@ class TopicMapperTest {
                 () -> mapper.map("spBv1.0/:Busan:Press/NDATA/L1:GW3"));        // empty enterprise segment
     }
 
+    @Test void map_acceptsDeviceLevels_andDeviceCommands() {
+        assertEquals("Press:01", mapper.map("spBv1.0/Acme:Busan:Press/DDATA/L1:GW3/Press:01").device());
+        assertNull(mapper.map("spBv1.0/Acme:Busan:Press/NCMD/L1:GW3").device());
+        assertEquals("Press01", mapper.map("spBv1.0/Acme:Busan:Press/DCMD/L1:GW3/Press01").device());
+    }
+
+    @Test void map_rejectsTopicsOutsideSparkplugShape() {
+        for (String t : new String[]{
+                "spBv2.0/Acme:Busan:Press/NDATA/L1:GW3",              // other namespace
+                "spBv1.0/Acme:Busan:Press/XDATA/L1:GW3",              // unknown message type
+                "spBv1.0/Acme:Busan:Press/XDATA/L1:GW3/Press01",      // unknown type with a device segment
+                "spBv1.0/Acme:Busan:Press/NDATA/L1:GW3/Press01",      // node type with a device
+                "spBv1.0/Acme:Busan:Press/DDATA/L1:GW3",              // device type without a device
+                "spBv1.0/Acme:Busan:Press/DDATA/L1:GW3/Press01/x",    // extra segment
+                "spBv1.0/Acme:Busan:Press/DDATA/L1:GW3/",             // empty device
+                "spBv1.0/Acme:Busan:Press:/NDATA/L1:GW3",             // trailing empty level, once dropped by split
+                "spBv1.0/Acme:Busan:Press/NDATA/L1:GW3:",             // trailing empty edge level
+                "spBv1.0/Acme.Corp:Busan:Press/NDATA/L1:GW3",         // '.' would merge Kafka topics
+                "spBv1.0/Acme:Busan:Press/DDATA/L1:GW3/Press::01",    // empty device level
+        }) assertThrows(IllegalArgumentException.class, () -> mapper.map(t), t);
+    }
+
+    @Test void address_enforcesTheRulesWhenBuiltDirectly() {
+        assertThrows(IllegalArgumentException.class, () -> new UnsAddress("Acme", "Busan", "Press", "L1", "GW3", "_node"),
+                "a device named like the node key");
+        assertThrows(IllegalArgumentException.class, () -> new UnsAddress("Acme", "Busan", "Press", "L1", "G.W3", null));
+        assertThrows(IllegalArgumentException.class, () -> new UnsAddress("Acme", "", "Press", "L1", "GW3", null));
+        assertEquals("_node/Rpm", mapper.recordKey(new UnsAddress("Acme", "Busan", "Press", "L1", "GW3", null), "Rpm"));
+    }
+
+    @Test void dlqKey_putsTheSourceTopicFirst() {
+        UnsAddress a = mapper.map("spBv1.0/Acme:Busan:Press/DDATA/L1:GW3/Press01");
+        assertEquals("uns.Acme.Busan.Press.L1.GW3/Press01/Rpm", mapper.dlqKey(a, "Rpm"));
+    }
+
     @Test void map_rejectsMalformedEdge() {
         assertThrows(IllegalArgumentException.class,
                 () -> mapper.map("spBv1.0/Acme:Busan:Press/NDATA/GW3"));         // edge not Line:Cell format
