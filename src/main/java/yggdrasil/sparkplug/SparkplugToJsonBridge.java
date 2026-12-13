@@ -19,6 +19,7 @@ import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence;
 import org.eclipse.tahu.message.SparkplugBPayloadDecoder;
 import org.eclipse.tahu.message.model.SparkplugBPayload;
 
+import yggdrasil.sparkplug.uns.EdgeProfile;
 import yggdrasil.sparkplug.uns.JsonBridgeCore;
 import yggdrasil.sparkplug.uns.Publication;
 
@@ -61,9 +62,14 @@ public class SparkplugToJsonBridge implements MqttCallbackExtended {
     public SparkplugToJsonBridge(String group) { this(group, "spb-json-bridge"); }
 
     public SparkplugToJsonBridge(String group, String bridgeId) {
+        this(group, bridgeId, Map.of());
+    }
+
+    /** @param profiles input profile per edge ({@link EdgeProfile#load}); an edge not listed runs as generic */
+    public SparkplugToJsonBridge(String group, String bridgeId, Map<String, EdgeProfile> profiles) {
         this.group = group;
         this.bridgeId = bridgeId;
-        this.core = new JsonBridgeCore(group);
+        this.core = new JsonBridgeCore(group, profiles);
     }
 
     public void connect(String broker) throws Exception {
