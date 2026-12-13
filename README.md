@@ -172,7 +172,7 @@ mvn -q exec:java -Dexec.mainClass=yggdrasil.sparkplug.JsonBridgeMain -Dexec.args
 mvn -q exec:java -Dexec.mainClass=yggdrasil.sparkplug.JsonBridgeMain -Dexec.args="tcp://localhost:1883 Line1 lab-bridge profiles.json"
 ```
 
-Docker와 `muninn`, `bifrost` 형제 체크아웃이 있으면 실제 Muninn 입력(Bifrost OPC UA 시뮬레이터 → Muninn → HiveMQ CE Aware Extension → 브리지)으로 `scripts/check-json-bridge-muninn.py`의 24개 항목을 검증하는 E2E 게이트를 실행할 수 있습니다. 이 검증을 통과하면 자체 시험(`scripts/check-json-bridge-muninn-selftest.py`)가 기록을 변조한 사본 11건이 모두 실패하는지 확인합니다. 노드 경로(`NDATA`)는 약 4분 걸리며, `--device` 디바이스 경로(`DBIRTH`/`DDATA`)는 60초 타임아웃을 한 번만 기다려 약 1분 덜 걸립니다. 두 경로 모두 2026-12-14에 Windows Docker Desktop과 Linux GitHub Actions(`json-bridge-gate`, `gh workflow run json-bridge-gate.yml`)에서 통과했습니다. 상세 절차는 [`docs/reproduce/json-bridge-muninn.md`](docs/reproduce/json-bridge-muninn.md)에 있습니다.
+Docker와 `muninn`, `bifrost` 형제 체크아웃이 있으면 실제 Muninn 입력(Bifrost OPC UA 시뮬레이터 → Muninn → HiveMQ CE Aware Extension → 브리지)으로 `scripts/check-json-bridge-muninn.py`의 24개 항목을 검증하는 E2E 게이트를 실행할 수 있습니다. 이 검증을 통과하면 자체 시험(`scripts/check-json-bridge-muninn-selftest.py`)가 기록을 변조한 사본 11건이 모두 실패하는지 확인합니다. 노드 경로(`NDATA`)는 약 4분 걸리며, `--device` 디바이스 경로(`DBIRTH`/`DDATA`)는 60초 타임아웃을 한 번만 기다려 약 1분 덜 걸립니다. 두 경로 모두 2026-12-14에 Windows Docker Desktop과 Linux GitHub Actions(`json-bridge-gate`, `gh workflow run json-bridge-gate.yml`)에서 통과했으며, 이 워크플로는 `main`에서 매주 한 번(월요일 03:17 UTC) 예약 실행됩니다. 상세 절차는 [`docs/reproduce/json-bridge-muninn.md`](docs/reproduce/json-bridge-muninn.md)에 있습니다.
 
 ```bash
 bash scripts/run-json-bridge-muninn-gate.sh
