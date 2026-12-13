@@ -43,7 +43,8 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
  *       {@code online} stays unconfirmed and values stay STALE until live traffic arrives;</li>
  *   <li>while an edge waits for its certificate NBIRTH (seq reset suspected, restart, reconnect), its
  *       {@code _status} carries {@code recovery} ({@code since}, {@code overdue}); after {@code recoveryMillis}
- *       {@link #tick()} republishes it with {@code overdue} true, and the field goes once the edge recovers;</li>
+ *       {@link #tick()} republishes it with {@code overdue} true, and the field goes once the edge recovers; an
+ *       edge last known offline (NDEATH, or a retained {@code online} false at restart) starts no recovery;</li>
  *   <li>control and definition metrics, historical values and v1-unsupported types are not published;</li>
  *   <li>input profiles from configuration ({@link EdgeProfile}, {@code generic} by default) and digest judgement of
  *       {@code governed_definition} against the allowed set: a {@code governed} edge whose definition is not
@@ -195,6 +196,7 @@ public final class JsonBridgeCore {
                 if (!"state".equals(p[2])) continue;
                 if (n.hasNonNull("generation")) s.generation = n.get("generation").asText();
                 if (n.hasNonNull("bdSeq")) s.bdSeq = n.get("bdSeq").asLong();
+                s.knownOffline = n.path("online").isBoolean() && !n.get("online").asBoolean();   // NDEATH before the restart
                 if (n.path("definition").hasNonNull("observedSha256")) s.definitionSha256 = n.path("definition").get("observedSha256").asText();
                 s.seqGaps = n.path("counters").path("seqGaps").asLong();
                 s.rejectedSamples = n.path("counters").path("rejectedSamples").asLong();
@@ -211,7 +213,7 @@ public final class JsonBridgeCore {
                 String device = v.getKey().substring(prefix.length()).split("/", 3)[1];
                 s.values.put(v.getKey(), new Value(device, v.getValue()));
             }
-            startRecovery(s);
+            if (!s.knownOffline) startRecovery(s);   // an edge already offline is not waiting to recover
             out.add(status(e.getKey(), s));
             out.addAll(stale(s, null, "BRIDGE_RESTART", true));
         }
@@ -227,6 +229,7 @@ public final class JsonBridgeCore {
         List<Publication> out = new ArrayList<>();
         for (Map.Entry<String, EdgeState> e : edges.entrySet()) {
             EdgeState s = e.getValue();
+            s.knownOffline = s.knownOffline || (s.confirmed && !s.online);   // NDEATH seen and no live message since
             s.confirmed = false;
             s.acceptCertificates = true;
             s.awaitingCertificate = false;
@@ -234,7 +237,8 @@ public final class JsonBridgeCore {
             s.pending.clear();
             s.certNbirth = null;
             s.certDbirths.clear();
-            startRecovery(s);
+            if (s.knownOffline) endRecovery(s);
+            else startRecovery(s);
             out.add(status(e.getKey(), s));
             out.addAll(stale(s, null, "BRIDGE_RESTART", true));
         }
@@ -305,6 +309,7 @@ public final class JsonBridgeCore {
         List<Publication> out = new ArrayList<>(expire(edge, s));
         if (!s.confirmed || s.awaitingData) {   // first live message after certificate recovery
             s.confirmed = true;
+            s.knownOffline = false;
             s.awaitingData = false;
             s.acceptCertificates = false;
             out.add(status(edge, s));
@@ -828,6 +833,7 @@ public final class JsonBridgeCore {
         boolean countersChanged;
         final Map<String, Long> candidates = new HashMap<>();   // earlier generation's topic -> deadline to be confirmed
         final Map<String, Long> vanished = new HashMap<>();     // STALE (NOT_IN_BIRTH) topic -> time it is cleared
+        boolean knownOffline;                   // last known offline (NDEATH, or retained online false at restart), no live message since
         long recoverySince = -1;                // waiting for the certificate NBIRTH since; -1 when not recovering
         boolean recoveryOverdue;                // recoveryMillis passed without it (contract §5 alarm)
     }

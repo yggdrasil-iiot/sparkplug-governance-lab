@@ -67,9 +67,15 @@ public class SparkplugToJsonBridge implements MqttCallbackExtended {
 
     /** @param profiles input profile per edge ({@link EdgeProfile#load}); an edge not listed runs as generic */
     public SparkplugToJsonBridge(String group, String bridgeId, Map<String, EdgeProfile> profiles) {
+        this(group, bridgeId, profiles, JsonBridgeCore.DEFAULT_RECOVERY_MILLIS);
+    }
+
+    /** @param recoveryMillis how long an edge may wait for its certificate NBIRTH before its recovery is reported overdue */
+    public SparkplugToJsonBridge(String group, String bridgeId, Map<String, EdgeProfile> profiles, long recoveryMillis) {
         this.group = group;
         this.bridgeId = bridgeId;
-        this.core = new JsonBridgeCore(group, profiles);
+        this.core = new JsonBridgeCore(group, System::currentTimeMillis, JsonBridgeCore.DEFAULT_WINDOW_MESSAGES,
+                JsonBridgeCore.DEFAULT_WINDOW_MILLIS, JsonBridgeCore.DEFAULT_VANISH_MILLIS, recoveryMillis, profiles);
     }
 
     public void connect(String broker) throws Exception {
