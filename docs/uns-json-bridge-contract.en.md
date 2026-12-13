@@ -1,0 +1,169 @@
+# UNS JSON bridge output contract (draft v1) (English translation)
+
+> Status: draft v1 (2026-12-13)
+>
+> Output specification to be published by the governed Sparkplug→JSON bridge in ADR-0004. The current `SparkplugToJsonBridge` does not yet implement this contract (it only resolves aliases and publishes `{"value":…}`). *(Original Korean: [uns-json-bridge-contract.md](uns-json-bridge-contract.md))*
+
+## 1. Scope
+
+- Consumer-neutral contract for the JSON namespace. Consumer-specific mappings, such as a particular platform's attribute model, are out of scope.
+- The bridge is not a Primary Host (ADR-0001). Complete history belongs to the recording layer. The bridge has no obligation to fill gaps; it only surfaces them.
+- Command paths (NCMD, DCMD) are out of scope. The bridge does not publish NCMD or STATE.
+- The initial implementation scope is Muninn edges in persistent session mode (`--session`). Muninn repository: [yggdrasil-iiot/muninn](https://github.com/yggdrasil-iiot/muninn).
+
+## 2. Input assumptions (Muninn `--session`)
+
+Assumptions compiled from the Muninn README and source code.
+
+| Item | Fact |
+| --- | --- |
+| NBIRTH | Contains only three metrics: `governed_definition` (Bytes), `bdSeq` (Int64), and `Node Control/Rebirth` (false). Contains no value metrics. |
+| First value location | Carried in DBIRTH when devices exist, otherwise in NDATA. Without `--hierarchy`, NDATA metric names are not declared in any birth. |
+| Aliases | Muninn does not use aliases. |
+| `seq` | Starts at 0 in NBIRTH, increments by 1 per message, and wraps to 0 after 255. Absent in NDEATH. |
+| `bdSeq` | Present only in NBIRTH and NDEATH, not in DATA. It is an in-memory counter, so it restarts from 0 when a new process starts. |
+| QoS | NBIRTH, DBIRTH, NDATA, and DDATA use QoS 0; only NDEATH uses QoS 1. |
+| Definition verification | Muninn compares the SHA-256 of the definition bytes against `manifest.json` in the same directory. This is a source integrity check, not publisher authentication. The definition's `ref` and `version` are not in NBIRTH; the bridge reads them from configuration only. |
+| Sample metadata | Each sample metric always carries `Quality` (Int32: 192/0/500) and `ua_statuscode` (UInt32) properties. `ua_server_timestamp` and metric `timestamp` (source time) are omitted when absent and are not filled with transmit time. |
+| Rebirth | On receiving an NCMD Rebirth, Muninn re-verifies the definition and republishes. If verification fails, it sends NDEATH and exits. Muninn does not initiate rebirth on its own. |
+| Publishing mode | Muninn publishes all members every cycle rather than using report-by-exception. |
+
+## 3. Input profiles
+
+- Input profiles are fixed per edge in bridge configuration rather than inferred from input. Inferring the profile would allow a publisher to downgrade its profile by omitting `governed_definition`.
+- `governed`: for registered Muninn edges. Configuring an allowed digest set (§6) is required. Samples with missing or malformed `Quality` or `ua_statuscode` are rejected.
+- `generic`: for all other publishers. Missing fields are omitted. In neither profile does the bridge fabricate `Quality` 192.
+- The presence or absence of `governed_definition` in NBIRTH is used only as a cross-check against configuration.
+- Binding publishers to topics is the broker ACL's responsibility. Until ACLs are enforced, profile configuration alone does not authenticate publishers.
+- The configured profile is exposed in `_status.profile`.
+
+## 4. Topics and value messages
+
+- The topic is `uns/v1/{group}/{edge}/{device}/{metricPath}`.
+- The device level is always present. Under the current rule `uns/{group}/{edge}/{metricPath}`, identical metrics from two devices overwrite each other. Node-level metrics use `_node` in the device slot. Device IDs starting with `_` (`_node`, `_status`, etc.) are reserved.
+- `v1` is included in the path because payload versioning alone cannot signal topic structure changes, and changing the structure breaks existing `uns/` subscriptions.
+- `:` inside identifiers is preserved as-is (namespace standard §2).
+- Value messages are published as 1 retained message per topic with QoS 1.
+
+```json
+{"v":1,"value":42.5,"datatype":"Double","sourceTime":1765600000123,"serverTime":1765600000125,"quality":192,"uaStatusCode":0,"state":"LIVE","generation":"E1@1765600000000","seq":17,"definitionSha256":"9f2c…"}
+```
+
+| Field | Required | Rules |
+| --- | --- | --- |
+| `v` | Yes | Major version of the JSON contract. Adding fields is backward-compatible, and consumers ignore unknown fields. Independent of UDT SemVer. |
+| `value` | Yes | Follows the value encoding rules below. |
+| `datatype` | Yes | Sparkplug `MetricDataType` name. |
+| `sourceTime` | No | Metric `timestamp`. Omitted when absent; not filled with transmit time or bridge receive time. |
+| `serverTime` | No | Property `ua_server_timestamp`. Omitted when absent. |
+| `quality` | `governed`: Yes / `generic`: No | Raw `Quality`. Not altered by the bridge. |
+| `uaStatusCode` | `governed`: Yes / `generic`: No | Raw `ua_statuscode` (UInt32). |
+| `state` | Yes | `LIVE` or `STALE`. Session state observed by the bridge, independent of the source `quality`. |
+| `staleReason` | When `STALE` | One of `NDEATH`, `DDEATH`, `SEQ_GAP`, `DIGEST_MISMATCH`, `MISSING_METADATA`, `BRIDGE_RESTART`, `NOT_IN_BIRTH`. |
+| `generation` | Yes | Identifier assigned by the bridge to an accepted NBIRTH. Formed by combining the edge and the NBIRTH payload timestamp. `bdSeq` restarts from 0 and therefore cannot distinguish sessions. Consumers use this value to correlate value messages with `_status`. It does not guarantee distinguishing inputs on its own (§5 limitations). |
+| `seq` | No | `seq` of the DATA message carrying the value. Absent on `STALE` republishes. |
+| `definitionSha256` | `governed`: Yes | Hexadecimal SHA-256 of the NBIRTH `governed_definition` bytes for the generation this value belongs to. |
+
+Value encoding rules:
+- Int64/UInt64 values exceeding 2^53 are published as strings, with the type distinguished by `datatype`.
+- NaN and ±Infinity are published as the strings `"NaN"`, `"Infinity"`, and `"-Infinity"`.
+- Full JSON escaping is applied to strings.
+- Sparkplug `is_null` is published as `"value": null`.
+- Bytes metric values are not published in v1.
+- `is_historical` values must not overwrite the retained current value and are not published in v1.
+- `_types_/`, `Node Control/`, `bdSeq`, and `governed_definition` metrics are not published to value topics.
+
+## 5. Session rules
+
+The status topic is `uns/v1/{group}/{edge}/_status/state`, published as retained with QoS 1.
+
+```json
+{"v":1,"profile":"governed","online":true,"ready":true,"generation":"E1@1765600000000","bdSeq":0,"definition":{"observedSha256":"9f2c…","allowed":["9f2c…","41ab…"],"result":"VERIFIED","ref":"line1-mixer","version":"2.27.0"},"counters":{"seqGaps":0,"rejectedSamples":0,"notInBirth":0}}
+```
+
+`online` is the Sparkplug connection state, and `ready` indicates whether the data can be trusted. `ref` and `version` come from configuration.
+
+The bridge status topic is `uns/v1/_bridge/{bridgeId}` (retained), with `{"online": false}` set as the MQTT Will. Because retained `LIVE` values remain if the bridge terminates abnormally, consumers do not trust any `state` published by that bridge while this value is `false`.
+
+| Event | Bridge behavior |
+| --- | --- |
+| NBIRTH | Opens a new `generation`. Clears this edge's name and alias cache (alias key: group, edge, device or `_node`, alias). Sets the next expected `seq` to 1. Computes and evaluates the digest (§6). Updates `_status`. NBIRTH carries no values, so no value messages are published. |
+| DBIRTH | Registers this device's names and types in the cache and publishes values as `LIVE`. |
+| DATA with expected `seq` | Validates name, type, and metadata, then publishes as `LIVE`. |
+| DATA with a name not in any birth | In `governed`, checks against the definition members in the allowed digest set; if absent, rejects it and increments `notInBirth`. In `generic`, publishes it. |
+| Missing or malformed `Quality`/`ua_statuscode` in a `governed` sample | Rejects the sample and republishes the previous value as `STALE` (`MISSING_METADATA`). Increments `rejectedSamples`. |
+| Duplicate or out-of-order `seq` within a short reorder window | Drops duplicates, reorders within the window, and handles 255→0 wraparound. |
+| Forward `seq` gap remaining after the window | Marks affected values `STALE` (`SEQ_GAP`) and increments `seqGaps`. Within the same known generation, once a subsequent sample passes name, type, and metadata validation, that metric returns to `LIVE`. Because Muninn sends all members every cycle, it recovers on the next cycle. |
+| `seq` 0 or suspected reset (possible missed birth) | The generation is uncertain. Marks the edge `STALE` and resubscribes to `$sparkplug/certificates/#` to receive retained NBIRTH/DBIRTH. Opens a new generation if the digest is in the allowed digest set; otherwise follows §6. Escalates alerting if not recovered within a set time. |
+| NDEATH matching the current generation's `bdSeq` | Sets `_status.online=false` and `ready=false`. Does not delete this edge's values; republishes the last values as-is with `STALE` (`NDEATH`) (same approach as the STALE tombstone in Kafka egress, namespace standard §2.1). Rejects DATA until the next NBIRTH. |
+| NDEATH with a different `bdSeq` | Treated as a late Will from a previous generation and ignored. A restarted process may coincidentally reuse `bdSeq` 0 (limitation). |
+| DDEATH | Marks only that device `STALE` (`DDEATH`) and rejects DDATA until a new DBIRTH. Muninn does not send DDEATH; this rule is for `generic` publishers. |
+| Metric or device missing from a new birth | Marks the topic `STALE` and clears it with an empty retained message after a set time. |
+| Bridge restart | 1) First subscribes to `uns/v1/{group}/#` published by the bridge to discover existing retained topics. 2) Republishes those topics as `STALE` (`BRIDGE_RESTART`). 3) Receives NBIRTH/DBIRTH from `$sparkplug/certificates/#`. 4) Anchors the `seq` baseline on the first live DATA rather than 0 from the certificate. |
+| Broker disconnect | Handled the same as a bridge restart after reconnecting. |
+
+Using Aware certificates (measured 2026-12-13, ADR-0002, follow-up of 2026-12-13):
+- Certificates are the original birth payloads and persist after NDEATH. Only generation metadata is obtained from certificate births. Values stay `STALE` until new DATA arrives, and `online` stays undetermined until a live message arrives.
+- A new NBIRTH does not clear DBIRTH certificates from an earlier session. Any DBIRTH certificate whose payload timestamp is strictly earlier than the NBIRTH certificate timestamp for the same edge is discarded. Equal timestamps are valid (measured: same millisecond). Both timestamps come from the edge's own clock, so clock synchronization is not required. However, the edge must populate the payload timestamp, which Muninn does.
+- Certificates carry message expiry `sparkplug.systopic.msgExpiry` (default 4294967296 seconds). If an operator lowers this value and a certificate expires, the bridge keeps the edge `STALE` until the next live birth arrives.
+
+The bridge does not publish NCMD or STATE. It is not a Primary Host, and because Muninn terminates its feed if rebirth re-verification fails, a non-Primary bridge must not risk stopping the feed.
+
+Limitations:
+- If `seq` coincidentally matches the expected value after a missed birth, the bridge cannot detect the generation change.
+- Because input QoS is 0, output QoS 1 is not an end-to-end guarantee.
+
+## 6. Definition digest evaluation
+
+- The bridge always computes the SHA-256 of the NBIRTH `governed_definition` bytes.
+- In the `governed` profile, configuration specifies a per-edge allowed digest set. The set contains the current definition, and includes the next definition only during rollout windows. This set is generated from the same source that Muninn verifies (`recipe/<ref>/<version>/` and `manifest.json`). Re-verification against a mounted registry is optional.
+- There are four evaluation results:
+  - `VERIFIED`: in the allowed set.
+  - `MISMATCH`: outside the allowed set.
+  - `MISSING`: no definition in NBIRTH.
+  - `UNCONFIGURED`: no allowed set is configured (a configuration error in `governed`, and blocked).
+- In `governed`, any result other than `VERIFIED` blocks new values for that generation. Values from the previously accepted generation are republished as `STALE` (`DIGEST_MISMATCH`), preserving their original `definitionSha256`. The observed digest, allowed set, and evaluation result are recorded in `_status.definition`. Optionally, blocked values may be routed to a non-retained quarantine topic `uns/v1/_quarantine/{group}/{edge}/…` (quarantine rather than deletion, as with the ADR-0009 DLQ).
+- In `generic`, values are not blocked; only the evaluation result is recorded.
+- Original `spBv1.0` messages and the recording layer are untouched. Blocking a derived copy does not conflict with the "never drop OT data" (ADR-0012) principle. DriftMonitor (ADR-0012) is for observation; this evaluation decides whether bridge output conforms.
+- A digest match is a source integrity check, not publisher authentication.
+
+## 7. Delivery
+
+- Value messages, `_status`, and bridge status are all published as retained with QoS 1. If a retained message is lost, an incorrect last value remains.
+- On state transitions, `_status` is published first and value messages second. Because the two are not delivered atomically, consumers compare each value's `generation` against `_status.generation`.
+- The bridge does not guarantee history. Any history built from this output is not authoritative.
+
+## 8. Verification scenarios
+
+The list below consists of gate candidates not yet implemented. The setup is Muninn or a synthetic Tahu publisher → HiveMQ CE with Sparkplug Aware Extension → bridge → JSON observer. Because running two Muninn instances on the same edge causes a client ID collision, a synthetic publisher is required to test device collisions, `seq` injection, and `generic` input.
+
+| # | Scenario | Input | Expected |
+| --- | --- | --- | --- |
+| 1 | Two devices using the same metric name | Synthetic | Published to distinct topics |
+| 2 | Uncertain (192 + Uncertain code) | Muninn + simulated status | `quality` 192, original `uaStatusCode` |
+| 3 | `Uncertain_LastUsableValue` | Same as above | `quality` 500 |
+| 4 | Missing source timestamp | Synthetic | `sourceTime` omitted, not filled with bridge time |
+| 5 | NDEATH | Muninn | All values `STALE` (`NDEATH`), `online=false` |
+| 6 | DATA after NDEATH and before next NBIRTH | Synthetic | Rejected |
+| 7 | Forward `seq` gap | Synthetic | `STALE` (`SEQ_GAP`), per-metric return to `LIVE` on next cycle |
+| 8 | Duplicate, out-of-order `seq`, 255→0 | Synthetic | Duplicates dropped, wraparound handled |
+| 9 | `seq` 0 reappears (missed birth) | Synthetic | Edge `STALE`, recovered from certificate |
+| 10 | Bridge restart | Muninn | Existing retained values `STALE` (`BRIDGE_RESTART`), DBIRTH recovered from certificate, `seq` baseline set on first DATA |
+| 11 | Bridge restart after a new session sends only NBIRTH without DBIRTH | Synthetic | Previous DBIRTH certificate discarded by timestamp |
+| 12 | Bridge restart after NDEATH | Synthetic | Certificate present, `online` undetermined, values `STALE` |
+| 13 | Forced bridge kill | Muninn | `_bridge` Will `online:false` |
+| 14 | `bdSeq` 0 repeated after restart | Muninn restart | Distinguished by new `generation` |
+| 15 | Digest outside the allowed set | Normal Muninn, only bridge set changed | New values blocked, previous values `STALE` (`DIGEST_MISMATCH`) |
+| 16 | Rollout (set contains current + next) | Muninn definition change + rebirth | New generation `VERIFIED` with no gap |
+| 17 | `governed` sample without `Quality` | Synthetic | Rejected, `MISSING_METADATA` |
+| 18 | `generic` publisher | Synthetic | Missing fields omitted, no fabricated 192 |
+| 19 | Metric missing from a new birth | Synthetic | Marked `STALE` then deleted |
+| 20 | DDEATH | Synthetic | Only that device `STALE` |
+| 21 | Int64 boundary values, NaN, special strings | Synthetic | Matches §4 rules |
+
+The broker certificate behavior in scenarios 10–12 has already been measured (ADR-0002, follow-up of 2026-12-13). These scenarios verify bridge behavior.
+
+## 9. Open decisions
+
+- The Kafka egress key uses the cell name at the node level (namespace standard §2.1). Because this differs from `_node`, it is not yet decided whether to unify the logical identifier or migrate Kafka keys.
+- It is not yet decided whether to maintain the legacy `uns/{group}/{edge}/{metricPath}` path alongside during transition.

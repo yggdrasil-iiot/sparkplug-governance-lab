@@ -27,6 +27,14 @@ Sparkplug B 표준 페이로드는 Protobuf 바이너리로 인코딩되므로, 
   - 비-Sparkplug IT/웹 소비자: 정규화된 JSON 네임스페이스(`uns/...`) 구독.
 - **브리지의 1급 컴포넌트 거버넌스**: 브리지 장애 시 Rebirth를 통한 메트릭 카탈로그 재수집 루틴, 별칭 캐시 영속성, 클라이언트 분리 설계를 필수로 적용합니다.
 
+### 4.1 개정 (2026-12-13): 출력 계약과 재시작 복구
+
+- 브리지의 출력 계약을 [`docs/uns-json-bridge-contract.md`](../uns-json-bridge-contract.md)에 명시합니다.
+- 기존 결정인 "브리지 장애 시 Rebirth를 통한 메트릭 카탈로그 재수집, 별칭 캐시 영속성"을 바꿉니다. 브리지는 NCMD를 발행하지 않고 aware 인증서에서 birth를 복구합니다(ADR-0002 §3.1). 영속 별칭 캐시도 두지 않고 세대마다 캐시를 다시 구성합니다.
+- 이 변경의 이유는 Muninn이 rebirth 재검증에 실패하면 피드를 종료하기 때문입니다. Primary Host가 아닌 브리지가 피드를 중단시킬 수 없도록 막습니다(ADR-0001).
+- JSON 토픽 경로를 `uns/v1/{group}/{edge}/{device}/{metricPath}`로 바꿉니다(네임스페이스 표준 §4).
+- 현재 `SparkplugToJsonBridge`는 이 계약을 아직 구현하지 않았습니다.
+
 ## 5. 결과 및 영향 (Consequences)
 - **브리지 가용성 관리**: 브리지 기동 상태가 상위 IT 데이터 파이프라인의 핵심 선행 조건이 됩니다.
 - **토픽 매핑 규약 명문화**: Sparkplug 메트릭 경로와 JSON UNS 경로 간의 1:1 정합성 규칙을 네임스페이스 표준(`namespace-standard.md` §4)에 반영합니다.
