@@ -136,6 +136,14 @@ bash scripts/run-anchored-activation-gate.sh   # AN1–AN8 => PASS   (SKIP_AN8=1
 |---|:--:|---|---|
 | `run-yggdrasil-spine-gate.sh` | 🐳 | Mimir → Bifrost → Muninn northbound spine, **zero shared code** (composed only over the wire contract) | [log](outputs/run-yggdrasil-spine-gate.log) |
 
+## The JSON bridge (Muninn input)
+
+This gate lives in this lab, not in `bifrost`, and is run from the lab root.
+
+| Gate | 🐳 | Proves | Evidence |
+|---|:--:|---|---|
+| [`run-json-bridge-muninn-gate.sh`](json-bridge-muninn.md) | 🐳 | End-to-end JSON bridge with real Muninn input (contract §8 scenarios 2, 3, 5, 10, 13, 14, 15, 16, 19; 18/18 checks) | [`outputs/run-json-bridge-muninn-gate.log`](outputs/run-json-bridge-muninn-gate.log) (2026-12-13) |
+
 ## Measurements — reproduced live (the demos print the exact figures)
 
 Both measured figures below are produced by **running the lab's own demos** — each prints the exact

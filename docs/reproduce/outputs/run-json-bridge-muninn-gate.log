@@ -1,0 +1,35 @@
+[GATE] step 0: preflight
+[GATE] step 1: registry pair for definitions A (1.0.0) and B (1.1.0), bridge profiles
+[GATE] step 2: HiveMQ CE with the aware extension, recorder, OPC UA sim
+[GATE] phase 1: governed bridge allowing A, Muninn births A
+[GATE] phase 2: Rpm Uncertain (0x40000000), Temp Uncertain_LastUsableValue (0x40900000)
+[GATE] phase 3: Running Bad (0x80000000)
+[GATE] phase 4: bridge killed, then restarted
+[GATE] phase 5: Muninn killed
+[GATE] phase 6: Muninn restarted
+[GATE] phase 7: Muninn restarted with --inject-bogus Secret; waiting for the bridge to mark and clear Secret
+[GATE] phase 8: Muninn births B while the bridge allows only A
+[GATE] phase 9: bridge restarted allowing A and B, Muninn births A
+[GATE] phase 10: Muninn births B
+[GATE] phase 11: end
+[GATE] step 3: judge the recorded UNS output
+PASS 1 governed birth of A is VERIFIED, online and ready
+PASS 1 every member LIVE with Quality 192 and the digest of A
+PASS 2 Uncertain Rpm keeps quality 192 and uaStatusCode 0x40000000 [scenario 2]
+PASS 2 Uncertain_LastUsableValue Temp has quality 500 [scenario 3]
+PASS 3 Bad Running has quality 0 and uaStatusCode 0x80000000
+PASS 4 killed bridge: the broker publishes its Will online false [scenario 13]
+PASS 4 restarted bridge republishes every value STALE (BRIDGE_RESTART) in the same generation [scenario 10]
+PASS 4 the next DATA brings every value back to LIVE in the same generation
+PASS 5 Muninn killed: status online false and every value STALE (NDEATH) [scenario 5]
+PASS 6 restarted Muninn: bdSeq 0 again and a new generation [scenario 14]
+PASS 7 Secret not refreshed by the new session: STALE (NOT_IN_BIRTH) in its earlier generation, then cleared [scenario 19]
+PASS 7 refreshed members are never marked NOT_IN_BIRTH
+PASS 8 definition B outside the allowed set: MISMATCH, online, not ready [scenario 15]
+PASS 8 earlier values STALE (DIGEST_MISMATCH) with the digest of A, no value of B published
+PASS 9 bridge allowing A and B: A is VERIFIED and LIVE
+PASS 10 rollout to B: VERIFIED and LIVE with the digest of B [scenario 16]
+PASS 9-10 no DIGEST_MISMATCH during the rollout
+PASS every status reports seqGaps, rejectedSamples and notInBirth 0
+0 failed
+[GATE] PASS run-json-bridge-muninn-gate.sh
