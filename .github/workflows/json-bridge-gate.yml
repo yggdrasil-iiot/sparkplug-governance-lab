@@ -3,7 +3,9 @@ name: json-bridge-gate
 # End-to-end JSON bridge gate with real Muninn input (docs/reproduce/json-bridge-muninn.md).
 # Manual only: it needs Docker, sibling checkouts of Muninn and Bifrost, and about 10 minutes.
 # It runs scripts/run-json-bridge-muninn-gate.sh twice, on the node path and with --device,
-# using the script's own mvn build of the bridge.
+# using the script's own mvn build of the bridge. Muninn and Bifrost follow the refs given (by
+# default their main branches); each gate's logs/versions.txt records the commits, image digests
+# and tool versions it ran with. Actions are pinned to commit SHAs.
 
 on:
   workflow_dispatch:
@@ -28,25 +30,28 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: sparkplug-governance-lab
-      - uses: actions/checkout@v4
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: yggdrasil-iiot/muninn
           ref: ${{ inputs.muninn_ref }}
           path: muninn
-      - uses: actions/checkout@v4
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: yggdrasil-iiot/bifrost
           ref: ${{ inputs.bifrost_ref }}
           path: bifrost
-      - uses: actions/setup-java@v4
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: '21'
           cache: maven
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
       - name: build Muninn (target/muninn.jar)
@@ -56,6 +61,7 @@ jobs:
         run: mvn -B -ntp -DskipTests -pl sim,heimdall -am package
         working-directory: bifrost
       - name: fetch the HiveMQ Sparkplug Aware Extension (Apache-2.0, not committed)
+        id: extension
         working-directory: sparkplug-governance-lab
         run: |
           zip="hivemq-sparkplug-aware-extension-$AWARE_VERSION.zip"
@@ -68,11 +74,13 @@ jobs:
         working-directory: sparkplug-governance-lab
         run: bash scripts/run-json-bridge-muninn-gate.sh
       - name: gate, device path (--device)
+        # runs even when the node path fails, once the inputs are in place
+        if: ${{ !cancelled() && steps.extension.outcome == 'success' }}
         working-directory: sparkplug-governance-lab
         run: bash scripts/run-json-bridge-muninn-gate.sh --device
       - name: keep the gate logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: json-bridge-gate-logs
           path: |
