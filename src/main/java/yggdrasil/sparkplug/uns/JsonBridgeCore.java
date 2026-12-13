@@ -47,8 +47,12 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
  *       VERIFIED has its new values blocked and its earlier values republished STALE ({@code DIGEST_MISMATCH});
  *       {@code governed} samples need valid {@code Quality} and {@code ua_statuscode} ({@code MISSING_METADATA},
  *       {@code rejectedSamples}) and a name and type declared in a birth or in the definition ({@code notInBirth}).</li>
+ *   <li>metrics and devices that vanish from a new birth: a value topic a DBIRTH leaves out, or one of an earlier
+ *       generation that no birth declares and no sample refreshes within {@code vanishMillis} of the new
+ *       generation, is republished STALE ({@code NOT_IN_BIRTH}) and cleared with an empty retained message
+ *       {@code vanishMillis} later unless a sample brings it back.</li>
  * </ul>
- * Not yet implemented: clearing metrics that vanish from a new birth, and the optional quarantine topic.
+ * Not yet implemented: the optional quarantine topic.
  * The caller publishes the returned messages in order ({@code _status} comes before values), calls
  * {@link #tick()} periodically so a gap is declared even when the edge goes quiet, and subscribes again to the
  * filters {@link #drainCertificateRequests()} returns so the broker resends the retained certificates.
@@ -64,11 +68,14 @@ public final class JsonBridgeCore {
     /** Default reorder window: a bridge choice, not taken from the Sparkplug specification. */
     public static final int DEFAULT_WINDOW_MESSAGES = 16;
     public static final long DEFAULT_WINDOW_MILLIS = 500;
+    /** Default wait before a vanished metric is marked and again before it is cleared: a bridge choice. */
+    public static final long DEFAULT_VANISH_MILLIS = 60_000;
 
     private final String group;
     private final LongSupplier clock;
     private final int windowMessages;
     private final long windowMillis;
+    private final long vanishMillis;
     private final Map<String, EdgeState> edges = new HashMap<>();
     private long untimedBirths;
     private final Set<String> certificateRequests = new java.util.LinkedHashSet<>();
@@ -92,7 +99,14 @@ public final class JsonBridgeCore {
      * @param windowMillis   a gap is declared when the oldest waiting message has waited this long
      */
     public JsonBridgeCore(String group, LongSupplier clock, int windowMessages, long windowMillis, Map<String, EdgeProfile> profiles) {
+        this(group, clock, windowMessages, windowMillis, DEFAULT_VANISH_MILLIS, profiles);
+    }
+
+    /** @param vanishMillis how long an earlier generation's metric may stay unconfirmed, and how long a vanished one stays STALE before it is cleared */
+    public JsonBridgeCore(String group, LongSupplier clock, int windowMessages, long windowMillis, long vanishMillis, Map<String, EdgeProfile> profiles) {
         if (windowMessages < 1 || windowMessages > 127) throw new IllegalArgumentException("windowMessages must be 1..127");
+        if (vanishMillis <= 0) throw new IllegalArgumentException("vanishMillis must be positive");
+        this.vanishMillis = vanishMillis;
         this.profiles = Map.copyOf(profiles);
         this.group = group;
         this.clock = clock;
@@ -235,7 +249,10 @@ public final class JsonBridgeCore {
     /** Declares gaps whose reorder window has run out; call periodically (the MQTT wrapper does). */
     public synchronized List<Publication> tick() {
         List<Publication> out = new ArrayList<>();
-        for (Map.Entry<String, EdgeState> e : edges.entrySet()) out.addAll(expire(e.getKey(), e.getValue()));
+        for (Map.Entry<String, EdgeState> e : edges.entrySet()) {
+            out.addAll(expire(e.getKey(), e.getValue()));
+            out.addAll(vanish(e.getValue()));
+        }
         return out;
     }
 
@@ -332,6 +349,7 @@ public final class JsonBridgeCore {
             for (Metric m : payload.getMetrics()) {
                 if ("bdSeq".equals(m.getName()) && m.getValue() instanceof Number) s.bdSeq = ((Number) m.getValue()).longValue();
             }
+            candidates(s);
         }
         Object definition = definition(payload);
         s.definitionSha256 = definition == null ? null : sha256(definition);
@@ -418,7 +436,9 @@ public final class JsonBridgeCore {
             s.values.putAll(previous.values);
             s.rejectedSamples = previous.rejectedSamples;
             s.notInBirth = previous.notInBirth;
+            s.vanished.putAll(previous.vanished);
         }
+        candidates(s);
         for (Metric m : payload.getMetrics()) {
             if ("bdSeq".equals(m.getName()) && m.getValue() instanceof Number) s.bdSeq = ((Number) m.getValue()).longValue();
         }
@@ -448,7 +468,57 @@ public final class JsonBridgeCore {
         s.aliases.keySet().removeIf(k -> k.startsWith(device + "#"));
         s.declared.remove(device);
         if (s.blocked) return List.of();
-        return counted(edge, s, values(edge, device, s, payload, true));
+        List<Publication> out = counted(edge, s, values(edge, device, s, payload, true));
+        Set<String> declared = s.declared.getOrDefault(device, Map.of()).keySet();
+        for (Map.Entry<String, Value> e : new ArrayList<>(s.values.entrySet())) {   // left out of this DBIRTH: vanished
+            if (!device.equals(e.getValue().device()) || s.vanished.containsKey(e.getKey())) continue;
+            String name = e.getKey().substring(valueTopic(edge, device, "").length());
+            if (!declared.contains(name)) out.addAll(markVanished(s, e.getKey()));
+        }
+        return out;
+    }
+
+    /** At a new generation, every value of an earlier one must be declared or refreshed within {@code vanishMillis}. */
+    private void candidates(EdgeState s) {
+        s.candidates.clear();
+        long deadline = clock.getAsLong() + vanishMillis;
+        for (Map.Entry<String, Value> e : s.values.entrySet()) {
+            if (s.vanished.containsKey(e.getKey())) continue;
+            if (!s.generation.equals(e.getValue().message().path("generation").asText())) s.candidates.put(e.getKey(), deadline);
+        }
+    }
+
+    private List<Publication> markVanished(EdgeState s, String topic) {
+        s.candidates.remove(topic);
+        s.vanished.put(topic, clock.getAsLong() + vanishMillis);
+        Value v = s.values.get(topic);
+        EdgeState one = new EdgeState();
+        one.values.put(topic, v);
+        List<Publication> out = stale(one, null, "NOT_IN_BIRTH", false);
+        s.values.put(topic, one.values.get(topic));
+        return out;
+    }
+
+    /**
+     * Marks the earlier generation's values nothing confirmed in time, and clears vanished topics whose wait is over.
+     * Nothing is marked while the edge is offline, recovering or blocked: its values then say why already.
+     */
+    private List<Publication> vanish(EdgeState s) {
+        List<Publication> out = new ArrayList<>();
+        long now = clock.getAsLong();
+        boolean active = s.online && s.confirmed && !s.awaitingCertificate && !s.awaitingData && !s.blocked;
+        if (active) {
+            for (Map.Entry<String, Long> e : new ArrayList<>(s.candidates.entrySet())) {
+                if (e.getValue() <= now && s.values.containsKey(e.getKey())) out.addAll(markVanished(s, e.getKey()));
+            }
+        }
+        for (Map.Entry<String, Long> e : new ArrayList<>(s.vanished.entrySet())) {
+            if (e.getValue() > now) continue;
+            s.vanished.remove(e.getKey());
+            s.values.remove(e.getKey());
+            out.add(Publication.clear(e.getKey()));
+        }
+        return out;
     }
 
     private List<Publication> data(String edge, String device, SparkplugBPayload payload) {
@@ -575,6 +645,8 @@ public final class JsonBridgeCore {
             if (s.definitionSha256 != null) n.put("definitionSha256", s.definitionSha256);
 
             s.values.put(topic, new Value(device, n));
+            s.candidates.remove(topic);   // confirmed in this generation
+            s.vanished.remove(topic);     // back before it was cleared
             out.add(Publication.retained(topic, write(n)));
         }
         return out;
@@ -708,5 +780,7 @@ public final class JsonBridgeCore {
         long rejectedSamples;
         long notInBirth;
         boolean countersChanged;
+        final Map<String, Long> candidates = new HashMap<>();   // earlier generation's topic -> deadline to be confirmed
+        final Map<String, Long> vanished = new HashMap<>();     // STALE (NOT_IN_BIRTH) topic -> time it is cleared
     }
 }
