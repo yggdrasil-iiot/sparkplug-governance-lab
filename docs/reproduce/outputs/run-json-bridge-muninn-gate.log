@@ -1,6 +1,16 @@
 [GATE] step 0: preflight
 [GATE] step 1: registry pair for definitions A (1.0.0) and B (1.1.0), bridge profiles
 [GATE] step 2: HiveMQ CE with the aware extension, recorder, OPC UA sim
+[GATE] mode: node
+[GATE] lab: e53bd49ba9ca2fa8c73a67807bca0f36d72865ea
+[GATE] muninn: MUNINN_CP override
+[GATE] bifrost: SIM_CP override
+[GATE] broker image: hivemq/hivemq-ce@sha256:bac6d4d1d815bffe4bc9a7fca8d06ea12b32d34f84ef2f1851ff4548560ee67b
+[GATE] broker: HiveMQ version: 2026.5
+[GATE] aware extension: Sparkplug Aware Extension" version 4.33.4
+[GATE] recorder image: eclipse-mosquitto@sha256:75d6662dee52c947dc9dd9c29f1d8d7ffef78ddaf38001caa09755681e8bbc98
+[GATE] java: openjdk version "21.0.13" 2026-10-20 LTS
+[GATE] python: Python 3.13.17
 [GATE] phase 1: governed bridge allowing A, Muninn births A
 [GATE] phase 2: Rpm Uncertain (0x40000000), Temp Uncertain_LastUsableValue (0x40900000)
 [GATE] phase 3: Running Bad (0x80000000)
@@ -12,25 +22,42 @@
 [GATE] phase 9: bridge restarted allowing A and B, Muninn births A
 [GATE] phase 10: Muninn births B
 [GATE] phase 11: end
-[GATE] step 3: judge the recorded UNS output
+[GATE] step 3: judge the recorded UNS output, then tamper with it
 PASS 1 governed birth of A is VERIFIED, online and ready
 PASS 1 every member LIVE with Quality 192 and the digest of A
 PASS 2 Uncertain Rpm keeps quality 192 and uaStatusCode 0x40000000 [scenario 2]
 PASS 2 Uncertain_LastUsableValue Temp has quality 500 [scenario 3]
 PASS 3 Bad Running has quality 0 and uaStatusCode 0x80000000
 PASS 4 killed bridge: the broker publishes its Will online false [scenario 13]
+PASS 4 restarted bridge reports A VERIFIED, online and ready in the same generation (certificate) [scenario 10]
 PASS 4 restarted bridge republishes every value STALE (BRIDGE_RESTART) in the same generation [scenario 10]
 PASS 4 the next DATA brings every value back to LIVE in the same generation
 PASS 5 Muninn killed: status online false and every value STALE (NDEATH) [scenario 5]
 PASS 6 restarted Muninn: bdSeq 0 again and a new generation [scenario 14]
 PASS 7 Secret not refreshed by the new session: STALE (NOT_IN_BIRTH) in its earlier generation, then cleared [scenario 19]
+PASS 7 Secret marked 50-90 s after the new birth and cleared 50-90 s after that
+PASS 7 Secret stays cleared for the rest of the phase
 PASS 7 refreshed members are never marked NOT_IN_BIRTH
+PASS 7 a new subscriber after the clear receives Rpm, Temp and Running but not Secret
 PASS 8 definition B outside the allowed set: MISMATCH, online, not ready [scenario 15]
 PASS 8 earlier values STALE (DIGEST_MISMATCH) with the digest of A, no value of B published
-PASS 9 bridge allowing A and B: A is VERIFIED and LIVE
-PASS 10 rollout to B: VERIFIED and LIVE with the digest of B [scenario 16]
+PASS 8 no value is LIVE after the mismatch
+PASS 9 bridge allowing A and B: A is VERIFIED, online and ready in a new generation, values LIVE
+PASS 10 rollout to B: VERIFIED, online and ready in a new generation, values LIVE with the digest of B [scenario 16]
 PASS 9-10 no DIGEST_MISMATCH during the rollout
 PASS every status reports seqGaps, rejectedSamples and notInBirth 0
-PASS every value topic is under _node and no other device
+PASS every recorded topic is a member under _node, the edge status or the bridge status
 0 failed
+caught Secret cleared 5 s after it was marked (1 failed)
+caught Secret cleared with JSON null instead of an empty payload (3 failed)
+caught Secret LIVE again after the clear (1 failed)
+caught Secret still retained for a new subscriber (1 failed)
+caught a value published under another edge (1 failed)
+caught a LIVE value without a digest while B is refused (1 failed)
+caught A not VERIFIED after the restart allowing A and B (1 failed)
+caught B offline during the rollout (1 failed)
+caught no value LIVE again after the bridge restart (1 failed)
+caught the restarted bridge never ready (no certificate) (1 failed)
+caught the record judged as the other path (15 failed)
+selftest: 11 of 11 tamperings caught
 [GATE] PASS run-json-bridge-muninn-gate.sh
