@@ -48,6 +48,7 @@ public class SparkplugToJsonBridge implements MqttCallbackExtended {
     private final String group;
     private final String bridgeId;
     private final JsonBridgeCore core;
+    private final long windowMillis;   // the tick period follows the reorder window
     private MqttClient sub;   // subscribe-only client
     private MqttClient pub;   // publish-only client — publishing from the subscriber's callback thread causes deadlock (same trap as rebirth/flush)
     private final SparkplugBPayloadDecoder dec = new SparkplugBPayloadDecoder();
@@ -72,10 +73,15 @@ public class SparkplugToJsonBridge implements MqttCallbackExtended {
 
     /** @param recoveryMillis how long an edge may wait for its certificate NBIRTH before its recovery is reported overdue */
     public SparkplugToJsonBridge(String group, String bridgeId, Map<String, EdgeProfile> profiles, long recoveryMillis) {
+        this(group, bridgeId, profiles, JsonBridgeCore.Settings.DEFAULTS.withRecoveryMillis(recoveryMillis));
+    }
+
+    /** @param settings reorder window, waits and the optional quarantine topic ({@link JsonBridgeCore.Settings}) */
+    public SparkplugToJsonBridge(String group, String bridgeId, Map<String, EdgeProfile> profiles, JsonBridgeCore.Settings settings) {
         this.group = group;
         this.bridgeId = bridgeId;
-        this.core = new JsonBridgeCore(group, System::currentTimeMillis, JsonBridgeCore.DEFAULT_WINDOW_MESSAGES,
-                JsonBridgeCore.DEFAULT_WINDOW_MILLIS, JsonBridgeCore.DEFAULT_VANISH_MILLIS, recoveryMillis, profiles);
+        this.windowMillis = settings.windowMillis();
+        this.core = new JsonBridgeCore(group, System::currentTimeMillis, settings, profiles);
     }
 
     public void connect(String broker) throws Exception {
@@ -121,7 +127,7 @@ public class SparkplugToJsonBridge implements MqttCallbackExtended {
 
         // steps 3-4: certificates first, then the live topics; the seq baseline comes from the first live DATA
         subscribeSparkplug();
-        long period = Math.max(10, JsonBridgeCore.DEFAULT_WINDOW_MILLIS / 5);
+        long period = Math.max(10, windowMillis / 5);
         ticker.scheduleAtFixedRate(this::tick, period, period, TimeUnit.MILLISECONDS);
         System.out.println("[BRIDGE] restored " + retained.size() + " retained topics; subscribed " + core.certificateFilter()
                 + " and spBv1.0/" + group + "/# -> " + JsonBridgeCore.ROOT + group + "/... (separate pub client)");
