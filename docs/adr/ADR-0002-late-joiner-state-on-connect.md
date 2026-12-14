@@ -45,7 +45,7 @@ UNS 환경에서는 다양한 엔터프라이즈 시스템(MES, 히스토리안,
 
 ### 3.2 후속 실측: 다수 엣지 (2026-12-14)
 
-`AwareMultiEdgeExperiment`(`src/main/java/yggdrasil/sparkplug/AwareMultiEdgeExperiment.java`)로 HiveMQ CE 2026.5와 `hivemq-sparkplug-aware-extension` 4.33.4(기본 설정) 환경에서 브로커를 새로 띄워(`--force-recreate`) 다수 edge의 인증서 격리와 수집 동작을 실측했습니다. 모든 birth는 QoS 1로 발행하며, 각 단계가 끝난 뒤 clean-session으로 새로 접속한 구독자가 표에 적힌 필터를 구독하고 `2.5 s` 동안 수신한 메시지를 기록했습니다.
+`AwareMultiEdgeExperiment`(`src/main/java/yggdrasil/sparkplug/AwareMultiEdgeExperiment.java`)로 HiveMQ CE 2026.5와 `hivemq-sparkplug-aware-extension` 4.33.4(기본 설정) 환경에서 브로커 컨테이너를 재생성(`--force-recreate`, 데이터 볼륨과 이전 retained 메시지는 유지됨, §3.4 참고)한 뒤 다수 edge의 인증서 격리와 수집 동작을 실측했습니다. 모든 birth는 QoS 1로 발행하며, 각 단계가 끝난 뒤 clean-session으로 새로 접속한 구독자가 표에 적힌 필터를 구독하고 `2.5 s` 동안 수신한 메시지를 기록했습니다.
 
 | 단계 | edge 동작 | 늦은 구독자가 받은 것 |
 | --- | --- | --- |
@@ -78,6 +78,25 @@ UNS 환경에서는 다양한 엔터프라이즈 시스템(MES, 히스토리안,
 
 실행 명령: 확장의 `conf/config.properties` 사본에서 `sparkplug.systopic.msgExpiry=10`으로 설정해 Aware 브로커를 기동한 뒤 `mvn -q exec:java -Dexec.mainClass=yggdrasil.sparkplug.AwareCertExpiryExperiment`를 실행합니다(X1 확인 구간 변경: `-Dwindow=<s>`, 기본값 `16`).
 
+### 3.4 후속 실측: 브로커 재시작 (2026-12-14)
+
+`AwareCertRestartExperiment`(`src/main/java/yggdrasil/sparkplug/AwareCertRestartExperiment.java`)로 HiveMQ CE 2026.5와 `hivemq-sparkplug-aware-extension` 4.33.4(기본 설정) 환경에서 브로커 재시작 후 인증서 유지 여부를 실측했습니다. 중간에 브로커를 재시작할 수 있도록 두 모드로 나누어 작성했습니다. `seed <definition>`은 edge `Yggdrasil/RestartEdge`가 NBIRTH와 DBIRTH(D1)를 QoS 1로 발행한 뒤 NDEATH나 DISCONNECT 없이 연결을 끊고, `check <label>`은 새 clean-session 구독자로 그 edge의 인증서를 2.5초간 기록합니다. `hivemq/hivemq-ce` 이미지는 `/opt/hivemq/data`를 볼륨으로 선언하지만 실습용 compose 파일에는 이름 있는 볼륨 마운트가 없어 Docker가 컨테이너에 익명 볼륨을 붙입니다.
+
+| 단계 | 브로커 조작 | 늦은 구독자가 받은 것 |
+| --- | --- | --- |
+| R0 | 재시작 없음 (`seed v1`) | 두 인증서 모두 수신 (정의 `v1`) |
+| R1 | `docker restart`(SIGTERM 후 기동), 같은 컨테이너와 데이터 볼륨 | 두 인증서 모두 수신 (`v1`). 첫 실행에서는 2.5초 창이 끝날 때 집계 수가 1이었으나 두 인증서 모두 출력됨. 정의 `v5`로 재시작을 세 번 반복한 실행에서는 매번 2.5초 창 안에 둘 다 도착함 |
+| R2 | 새 `seed v2` 후 `docker kill`(SIGKILL)과 `docker start`, 같은 컨테이너와 데이터 볼륨 | 두 인증서 모두 수신 (`v2`) |
+| R3 | 새 `seed v3` 후 `docker compose up -d --force-recreate hivemq-ce` (새 컨테이너, 기존 익명 데이터 볼륨 승계) | 두 인증서 모두 수신 (`v3`) |
+| R4 | 새 `seed v4` 후 `docker compose rm -sf hivemq-ce`와 `docker compose up -d hivemq-ce` (새 컨테이너와 새 익명 데이터 볼륨) | 인증서 없음 |
+
+1. 인증서는 브로커 데이터 폴더(`/opt/hivemq/data`)에 retained 메시지로 저장되므로 일반 재시작, `SIGKILL` 후 기동, 데이터 볼륨을 유지하는 컨테이너 재생성(`--force-recreate`)을 거쳐도 남습니다. 컨테이너 삭제, `docker compose down`, 새 호스트 이전 등으로 데이터 볼륨이 바뀌면 사라집니다. 운영 브로커에서 인증서를 유지해야 한다면 영속 데이터 볼륨을 마운트해야 합니다.
+2. 데이터 볼륨이 교체되어 인증서가 사라지면 각 edge가 새 birth를 발행하기 전까지 JSON 브리지는 인증서로 edge를 복구할 수 없으며, 복구 지연 경보(계약 §10.5)이 기한 초과(overdue)를 보고합니다.
+3. 실제로는 브로커 재시작 뒤 다시 연결되는 edge가 어차피 새 NBIRTH를 발행합니다. 이 실측은 브로커가 자체적으로 무엇을 남겨 두는지 확인하려고 edge를 의도적으로 끊은 조건입니다.
+4. `--force-recreate`가 데이터 볼륨을 그대로 넘기므로, `--force-recreate`로 시작한 §3.1~§3.3 실측은 빈 retained 저장소에서 출발하지 않았습니다. 다만 각 실측은 서로 다른 edge 이름과 토픽 필터를 썼고, 본문에 기록한 수치는 각 구독자가 실제로 받은 값입니다.
+
+실행 명령: §3.1과 같이 Aware 브로커를 기동한 상태에서 `mvn -q exec:java -Dexec.mainClass=yggdrasil.sparkplug.AwareCertRestartExperiment -Dexec.args="seed v1"`을 실행하고, 위 방법 중 하나로 브로커를 재시작(`docker restart sparkplug-hivemq-ce` 등)한 뒤 `-Dexec.args="check R1"`으로 다시 실행합니다.
+
 ## 4. 아키텍처 결정 (Decision)
 - **Sparkplug-Aware 브로커 확장 채택**: 다중 소비자 환경에서 접속 시점 상태 복원(State-on-Connect)은 브로커 측의 Sparkplug-Aware 확장을 통해 보장합니다.
 - **상태 조회 전용 토픽 운용**: 초기 상태 복원이 필요한 소비자는 읽기 전용 토픽인 `$sparkplug/certificates/#`를 구독하여 상태 증명(Certificate)을 취득합니다.
@@ -87,9 +106,9 @@ UNS 환경에서는 다양한 엔터프라이즈 시스템(MES, 히스토리안,
 - **브로커 사양 거버넌스**: MQTT 브로커 선정 시 Sparkplug-Aware 확장 지원 여부가 필수 거버넌스 평가 항목으로 지정됩니다.
 - **병행 읽기 전용 네임스페이스 수립**: `$sparkplug/certificates/#` 경로를 공식 네임스페이스 표준(`namespace-standard.md` §8)에 명시하고 관리합니다.
 - **접근 통제(ACL) 반영**: 상태 증명 토픽에 대한 읽기 권한을 인가 정책에 포함하여 인가되지 않은 엔터티의 토폴로지 열람을 제한합니다.
-- **한계와 후속 실측**: 2026-06-03 실측은 `NBIRTH`만 다루었습니다. 2026-12-13 후속 실측(`AwareCertLifecycleExperiment`)에서 `DBIRTH`, 정상 및 Will `NDEATH`, `bdSeq` 재사용, 세션 간 인증서 일관성을 추가했고, 2026-12-14 후속 실측에서 최대 500대까지의 다수 edge(`AwareMultiEdgeExperiment`)와 짧은 `sparkplug.systopic.msgExpiry`(`AwareCertExpiryExperiment`)를 추가했습니다. 실제 Muninn edge 연동, 브로커 재기동 및 클러스터 환경, 부하가 걸린 대규모 edge 환경은 아직 실측하지 않았습니다.
+- **한계와 후속 실측**: 2026-06-03 실측은 `NBIRTH`만 다루었습니다. 2026-12-13 후속 실측(`AwareCertLifecycleExperiment`)에서 `DBIRTH`, 정상 및 Will `NDEATH`, `bdSeq` 재사용, 세션 간 인증서 일관성을 추가했고, 2026-12-14 후속 실측에서 최대 500대까지의 다수 edge(`AwareMultiEdgeExperiment`)와 짧은 `sparkplug.systopic.msgExpiry`(`AwareCertExpiryExperiment`)를 추가했습니다. 브로커 재시작은 §3.4(`AwareCertRestartExperiment`)에서 실측했으며, 실제 Muninn edge 연동, 클러스터 환경, 부하가 걸린 대규모 edge 환경은 아직 실측하지 않았습니다.
 
 ## 6. 관련 자산 및 링크
-- 소스 코드: `src/main/java/yggdrasil/sparkplug/LateJoinerExperiment.java`, `src/main/java/yggdrasil/sparkplug/AwareCertLifecycleExperiment.java`, `src/main/java/yggdrasil/sparkplug/AwareMultiEdgeExperiment.java`, `src/main/java/yggdrasil/sparkplug/AwareCertExpiryExperiment.java`
+- 소스 코드: `src/main/java/yggdrasil/sparkplug/LateJoinerExperiment.java`, `src/main/java/yggdrasil/sparkplug/AwareCertLifecycleExperiment.java`, `src/main/java/yggdrasil/sparkplug/AwareMultiEdgeExperiment.java`, `src/main/java/yggdrasil/sparkplug/AwareCertExpiryExperiment.java`, `src/main/java/yggdrasil/sparkplug/AwareCertRestartExperiment.java`
 - 연계 ADR: ADR-0001 (Store-and-Forward 및 다중 소비자 아키텍처)
 - 외부 참조: [HiveMQ Sparkplug Aware Extension](https://github.com/hivemq/hivemq-sparkplug-aware-extension)
