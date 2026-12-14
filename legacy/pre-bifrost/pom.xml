@@ -20,6 +20,18 @@
     <tahu.version>1.0.14</tahu.version>
   </properties>
 
+  <dependencyManagement>
+    <dependencies>
+      <!-- Same pin as the root pom.xml: bcpkix-jdk18on 1.80 (via Milo) declares bcutil-jdk18on as the range
+           [1.80,1.81), which makes the build look up maven-metadata.xml on Maven Central. -->
+      <dependency>
+        <groupId>org.bouncycastle</groupId>
+        <artifactId>bcutil-jdk18on</artifactId>
+        <version>1.80.2</version>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
+
   <dependencies>
     <!-- Sparkplug B encode/decode + model (Metric, SparkplugBPayload, UDT/Template, StatePayload) -->
     <dependency>
