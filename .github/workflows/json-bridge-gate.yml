@@ -9,8 +9,9 @@ name: json-bridge-gate
 # using the script's own mvn build of the bridge. Muninn and Bifrost follow the refs given (by
 # default their main branches); each gate's logs/versions.txt records the commits, image digests
 # and tool versions it ran with. Actions are pinned to commit SHAs.
-# When a scheduled run fails, the report job opens an issue titled as in REPORT_TITLE, or comments
-# on the open one, with a link to the run. A dispatched run reports only when report_failure is set.
+# After a scheduled run, the report job keeps one issue titled as in REPORT_TITLE: a failed run opens it,
+# or comments on the open one, with a link to the run; a passing run closes the open one with a comment.
+# A dispatched run reports only when report_failure is set.
 
 on:
   schedule:
@@ -24,7 +25,7 @@ on:
         description: Bifrost branch, tag or commit
         default: main
       report_failure:
-        description: Open or update the failure issue if this run fails
+        description: Open or update the failure issue if this run fails, or close it if this run passes
         type: boolean
         default: false
 
@@ -100,9 +101,9 @@ jobs:
           if-no-files-found: ignore
 
   report:
-    name: report a failed run
+    name: report the run result
     needs: gate
-    if: ${{ failure() && (github.event_name == 'schedule' || inputs.report_failure) }}
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || inputs.report_failure) }}
     runs-on: ubuntu-latest
     permissions:
       issues: write
@@ -114,13 +115,20 @@ jobs:
       EVENT: ${{ github.event_name }}
       MUNINN_REF: ${{ inputs.muninn_ref || 'master' }}
       BIFROST_REF: ${{ inputs.bifrost_ref || 'main' }}
+      GATE_RESULT: ${{ needs.gate.result }}
     steps:
-      - name: open the failure issue, or comment on the open one
+      - name: open, update or close the failure issue
         run: |
-          body="The JSON bridge gate failed ($EVENT run on $GITHUB_REF_NAME, Muninn $MUNINN_REF, Bifrost $BIFROST_REF): $RUN_URL
-          The run's json-bridge-gate-logs artifact has the gate logs and logs/versions.txt."
           number=$(gh issue list --state open --search "in:title \"$REPORT_TITLE\"" --json number,title \
             --jq "map(select(.title == \"$REPORT_TITLE\")) | .[0].number // empty")
+          if [ "$GATE_RESULT" = success ]; then
+            if [ -n "$number" ]; then
+              gh issue close "$number" --comment "The JSON bridge gate passed ($EVENT run on $GITHUB_REF_NAME, Muninn $MUNINN_REF, Bifrost $BIFROST_REF): $RUN_URL"
+            fi
+            exit 0
+          fi
+          body="The JSON bridge gate failed ($EVENT run on $GITHUB_REF_NAME, Muninn $MUNINN_REF, Bifrost $BIFROST_REF): $RUN_URL
+          The run's json-bridge-gate-logs artifact has the gate logs and logs/versions.txt."
           if [ -n "$number" ]; then
             gh issue comment "$number" --body "$body"
           else
