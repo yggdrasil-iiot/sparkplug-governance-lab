@@ -113,7 +113,7 @@ flowchart LR
 ## 6. 빠른 시작 및 빌드 가이드 (Getting Started)
 
 ### 환경 요구 사항
-- **Java**: OpenJDK 17 이상 (`pom.xml`의 `maven.compiler.release` 17을 대상으로 빌드합니다. CI 워크플로는 JDK 21에서 실행되므로 JDK 17 자체에서의 빌드와 실행은 CI에서 확인하지 않습니다.)
+- **Java**: OpenJDK 17 이상 (`pom.xml`의 `maven.compiler.release` 17을 대상으로 빌드합니다. `governance-ci` 워크플로는 모든 풀 리퀘스트와 `main` 푸시마다 JDK 17과 JDK 21(Temurin) 두 작업에서 `mvn test`와 레거시 모듈 컴파일을 실행합니다.)
 - **Build Tool**: Apache Maven 3.9 이상
 - **Container Runtime**: Docker Desktop 또는 Docker Engine (Compose 지원)
 
