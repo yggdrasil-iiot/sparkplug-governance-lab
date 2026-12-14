@@ -98,6 +98,16 @@ Run command: Copy the extension's `conf/config.properties` with `sparkplug.systo
 
 Run command: start the aware broker as in §3.1, run `mvn -q exec:java -Dexec.mainClass=yggdrasil.sparkplug.AwareCertRestartExperiment -Dexec.args="seed v1"`, restart the broker in one of the ways above (`docker restart sparkplug-hivemq-ce`, etc.), and run it again with `-Dexec.args="check R1"`.
 
+### Real Muninn edge: evidence from the JSON bridge gate (2026-12-14)
+
+No new experiment class was added. The evidence comes from the JSON bridge gate `scripts/run-json-bridge-muninn-gate.sh` (procedure and records in `docs/reproduce/json-bridge-muninn.md`), which runs the Bifrost OPC UA simulator -> real Muninn edge -> HiveMQ CE 2026.5 with the Sparkplug Aware Extension 4.33.4 -> `JsonBridgeMain` and judges the result with `scripts/check-json-bridge-muninn.py`. It runs on the node path and, with `--device`, on the device path (`DBIRTH`/`DDATA`). The gate passed on both paths locally (Windows Docker Desktop, 2026-12-13 and 2026-12-14) and in GitHub Actions (runs 49172215812, 49174467212, and 49187084349 on 2026-12-13/14), and runs weekly on `main`.
+
+1. **NBIRTH certificate recovery after bridge restart (phase 4)**: Phase 4 kills the bridge and restarts it while Muninn keeps running and does not publish a new birth. The restarted bridge reports definition A `VERIFIED`, online and ready, in the same `generation` as phase 1, with the observed digest of A. Because the bridge derives `generation` from the NBIRTH timestamp and `spBv1.0/...` messages are not retained, the original NBIRTH, including Muninn's `governed_definition` metric, could only have come from the `$sparkplug/certificates/...` NBIRTH certificate.
+2. **DATA recovery in the same generation and DBIRTH certificate (phase 4)**: Phase 4 also checks that the next DATA brings every value back to `LIVE` in the same `generation`. Because the bridge rejects DATA without an accepted birth, on the device path this also means the bridge restored the device session from Muninn's DBIRTH certificate.
+3. **Muninn restart and `bdSeq` 0 reuse (phase 6)**: Phase 6 restarts Muninn; `bdSeq` is 0 again and the bridge opens a new `generation`, which is consistent with §3.1 finding 4 (a restarted process reusing `bdSeq` 0 replaces the certificates); the gate does not check the certificate replacement itself.
+
+Not covered by the gate: whether Muninn's certificates remain after its NDEATH or Will (phase 5 checks only the bridge output); a Muninn restart that leaves an old DBIRTH certificate (Muninn sends DBIRTH with every NBIRTH in device mode); hierarchy encoding (B) topics; several Muninn processes on one broker; a short `msgExpiry` with Muninn.
+
 ## Decision
 
 In a multi-consumer UNS, **guarantee "current state on connect" via a Sparkplug-Aware broker.** Do not assume plain Sparkplug provides it.
@@ -110,7 +120,7 @@ In a multi-consumer UNS, **guarantee "current state on connect" via a Sparkplug-
 - **The broker becomes a governed component:** "is it aware?" is a requirement. Options: HiveMQ aware extension / HiveMQ Enterprise. (Default Mosquitto etc. are non-aware → unsuitable.) Vendor/configuration governance item.
 - **`$sparkplug/certificates/#` is a parallel read-only namespace** consumers must know about → codified in the namespace standard.
 - **Security:** read ACL governance for the certificates topics.
-- **Limits (follow-up work):** The 2026-06-03 measurement covered `NBIRTH` only. The 2026-12-13 follow-up (`AwareCertLifecycleExperiment`) added `DBIRTH`, graceful and Will `NDEATH`, `bdSeq` reuse, and cross-session certificate consistency, and the 2026-12-14 follow-ups added many edges up to 500 (`AwareMultiEdgeExperiment`) and a short `sparkplug.systopic.msgExpiry` (`AwareCertExpiryExperiment`). Broker restart is now measured in §3.4 (`AwareCertRestartExperiment`); a real Muninn edge, a cluster, and large edge counts under load remain unmeasured.
+- **Limits (follow-up work):** The 2026-06-03 measurement covered `NBIRTH` only. The 2026-12-13 follow-up (`AwareCertLifecycleExperiment`) added `DBIRTH`, graceful and Will `NDEATH`, `bdSeq` reuse, and cross-session certificate consistency, and the 2026-12-14 follow-ups added many edges up to 500 (`AwareMultiEdgeExperiment`) and a short `sparkplug.systopic.msgExpiry` (`AwareCertExpiryExperiment`). Broker restart is measured in §3.4 (`AwareCertRestartExperiment`); certificate recovery with a real Muninn edge is covered by the JSON bridge gate (§3.5) for the cases listed there; clusters and many edges under load remain unmeasured.
 
 ## Links
 

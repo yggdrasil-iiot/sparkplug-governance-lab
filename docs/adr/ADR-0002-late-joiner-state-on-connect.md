@@ -97,6 +97,16 @@ UNS 환경에서는 다양한 엔터프라이즈 시스템(MES, 히스토리안,
 
 실행 명령: §3.1과 같이 Aware 브로커를 기동한 상태에서 `mvn -q exec:java -Dexec.mainClass=yggdrasil.sparkplug.AwareCertRestartExperiment -Dexec.args="seed v1"`을 실행하고, 위 방법 중 하나로 브로커를 재시작(`docker restart sparkplug-hivemq-ce` 등)한 뒤 `-Dexec.args="check R1"`으로 다시 실행합니다.
 
+### 3.5 실제 Muninn edge: JSON 브리지 게이트 근거 (2026-12-14)
+
+별도 실험 클래스는 추가하지 않았습니다. 근거는 JSON 브리지 게이트(`scripts/run-json-bridge-muninn-gate.sh`, 절차와 기록은 `docs/reproduce/json-bridge-muninn.md`)이며, Bifrost OPC UA 시뮬레이터 -> 실제 Muninn edge -> HiveMQ CE 2026.5(Sparkplug Aware Extension 4.33.4) -> `JsonBridgeMain` 구성을 `scripts/check-json-bridge-muninn.py`로 판정합니다. 이 게이트는 노드 경로와 `--device`를 지정한 디바이스 경로(`DBIRTH`/`DDATA`)에서 모두 동작합니다. 로컬(Windows Docker Desktop, 2026-12-13 및 2026-12-14)과 GitHub Actions(2026-12-13/14 실행 49172215812, 49174467212, 49187084349)에서 두 경로 모두 통과했으며, `main`에서 매주 실행됩니다.
+
+1. **브리지 재시작 후 NBIRTH 인증서 복구(4단계)**: 게이트의 4단계는 Muninn이 계속 동작하며 새 birth를 발행하지 않는 상태에서 브리지를 종료하고 다시 시작합니다. 재시작한 브리지는 1단계와 같은 `generation`에서 A의 관측 digest와 함께 정의 A를 `VERIFIED`, online, ready 상태로 보고합니다. 브리지는 NBIRTH 타임스탬프에서 `generation`을 계산하고 `spBv1.0/...` 메시지는 retained가 아니므로, Muninn의 `governed_definition` 메트릭이 담긴 원래 NBIRTH는 `$sparkplug/certificates/...`의 NBIRTH 인증서에서만 올 수 있습니다.
+2. **같은 generation의 DATA 복구와 DBIRTH 인증서(4단계)**: 4단계는 다음 DATA가 들어올 때 모든 값이 같은 `generation`에서 `LIVE`로 돌아오는지도 확인합니다. 브리지는 수락한 birth가 없으면 DATA를 거부하므로, 디바이스 경로에서 이 확인이 통과했다는 것은 브리지가 Muninn의 DBIRTH 인증서에서 디바이스 세션을 복구했다는 뜻입니다.
+3. **Muninn 재시작과 `bdSeq` 0 재사용(6단계)**: 6단계에서 Muninn을 재시작하면 `bdSeq`가 다시 0이 되고 브리지가 새 `generation`을 엽니다. 이는 재시작한 프로세스가 `bdSeq` 0을 다시 쓸 때 인증서가 교체된다는 §3.1 결과 4와 어긋나지 않지만, 게이트가 인증서 교체 자체를 확인하지는 않습니다.
+
+게이트가 다루지 않는 것: Muninn의 NDEATH나 Will 이후 인증서가 남는지 여부(5단계는 브리지 출력만 확인), 이전 DBIRTH 인증서가 남는 Muninn 재시작(디바이스 모드에서 Muninn은 매 NBIRTH마다 DBIRTH를 함께 발행), 계층 인코딩(B) 토픽, 브로커 하나에 여러 Muninn 프로세스를 붙이는 경우, Muninn과 짧은 `msgExpiry` 조합입니다.
+
 ## 4. 아키텍처 결정 (Decision)
 - **Sparkplug-Aware 브로커 확장 채택**: 다중 소비자 환경에서 접속 시점 상태 복원(State-on-Connect)은 브로커 측의 Sparkplug-Aware 확장을 통해 보장합니다.
 - **상태 조회 전용 토픽 운용**: 초기 상태 복원이 필요한 소비자는 읽기 전용 토픽인 `$sparkplug/certificates/#`를 구독하여 상태 증명(Certificate)을 취득합니다.
@@ -106,7 +116,7 @@ UNS 환경에서는 다양한 엔터프라이즈 시스템(MES, 히스토리안,
 - **브로커 사양 거버넌스**: MQTT 브로커 선정 시 Sparkplug-Aware 확장 지원 여부가 필수 거버넌스 평가 항목으로 지정됩니다.
 - **병행 읽기 전용 네임스페이스 수립**: `$sparkplug/certificates/#` 경로를 공식 네임스페이스 표준(`namespace-standard.md` §8)에 명시하고 관리합니다.
 - **접근 통제(ACL) 반영**: 상태 증명 토픽에 대한 읽기 권한을 인가 정책에 포함하여 인가되지 않은 엔터티의 토폴로지 열람을 제한합니다.
-- **한계와 후속 실측**: 2026-06-03 실측은 `NBIRTH`만 다루었습니다. 2026-12-13 후속 실측(`AwareCertLifecycleExperiment`)에서 `DBIRTH`, 정상 및 Will `NDEATH`, `bdSeq` 재사용, 세션 간 인증서 일관성을 추가했고, 2026-12-14 후속 실측에서 최대 500대까지의 다수 edge(`AwareMultiEdgeExperiment`)와 짧은 `sparkplug.systopic.msgExpiry`(`AwareCertExpiryExperiment`)를 추가했습니다. 브로커 재시작은 §3.4(`AwareCertRestartExperiment`)에서 실측했으며, 실제 Muninn edge 연동, 클러스터 환경, 부하가 걸린 대규모 edge 환경은 아직 실측하지 않았습니다.
+- **한계와 후속 실측**: 2026-06-03 실측은 `NBIRTH`만 다루었습니다. 2026-12-13 후속 실측(`AwareCertLifecycleExperiment`)에서 `DBIRTH`, 정상 및 Will `NDEATH`, `bdSeq` 재사용, 세션 간 인증서 일관성을 추가했고, 2026-12-14 후속 실측에서 최대 500대까지의 다수 edge(`AwareMultiEdgeExperiment`)와 짧은 `sparkplug.systopic.msgExpiry`(`AwareCertExpiryExperiment`)를 추가했습니다. 브로커 재시작은 §3.4(`AwareCertRestartExperiment`)에서 실측했고, 실제 Muninn edge의 인증서 복구는 §3.5에 나열한 경우에 한해 JSON 브리지 게이트가 다루며, 클러스터 환경과 부하가 걸린 대규모 edge 환경은 아직 실측하지 않았습니다.
 
 ## 6. 관련 자산 및 링크
 - 소스 코드: `src/main/java/yggdrasil/sparkplug/LateJoinerExperiment.java`, `src/main/java/yggdrasil/sparkplug/AwareCertLifecycleExperiment.java`, `src/main/java/yggdrasil/sparkplug/AwareMultiEdgeExperiment.java`, `src/main/java/yggdrasil/sparkplug/AwareCertExpiryExperiment.java`, `src/main/java/yggdrasil/sparkplug/AwareCertRestartExperiment.java`
