@@ -6,33 +6,45 @@
 
 ## Context
 
-Sparkplug store-and-forward is gated on the STATE of a **single Primary Host** (`spBv1.0/STATE/{hostId}`, retained JSON online/offline). While the host is offline the edge buffers data and flushes it in order on recovery — so the system of record never misses data. But a UNS has many independent consumers (MES, historian, analytics, ERP), an n:m shape — "who is the primary?" becomes a contradiction.
+Sparkplug's Store-and-Forward (S&F) mechanism is gated on the liveness STATE of a **single Primary Host** (`spBv1.0/STATE/{hostId}`, retained JSON online/offline). When the host goes offline, the edge node accumulates data in a local buffer and flushes it in order upon recovery so the system of record does not miss data.
 
-## Experiment (measured, no-loss confirmed)
+However, a Unified Namespace (UNS) connects many independent consumers (MES, historian, real-time analytics, ERP) in an n:m topology, creating an architectural contradiction over which consumer should be designated as the Primary Host.
 
-Scenario: host online → edge publishes LIVE (seq 1, 2) → host goes OFFLINE (graceful STATE) → edge **buffers** seq 3, 4, 5 (not delivered) → host returns → edge **flushes in order** → host receives **all of seq 3, 4, 5** → LIVE resumes at seq 6. (exit 0)
+## Empirical Verification
 
-## Findings — two real concurrency/ordering defects (found → fixed)
+Lossless delivery verified via `StateStoreForwardDemo`:
 
-The experiment itself surfaced two genuine async-state bugs:
+- Scenario: host online → edge publishes LIVE data (seq 1, 2) → host goes offline gracefully (graceful STATE offline) → edge node **buffers** seq 3, 4, 5 (held undelivered) → host returns online → edge node **flushes in order** → host receives **all of seq 3, 4, 5** → LIVE data resumes at seq 6. (exit code: 0)
 
-1. **Flushing by publishing from the Paho callback thread → deadlock.** Running `client.publish` inside the STATE callback (the comms thread) hung permanently at seq=4. **Fix:** flush on a separate thread; snapshot the buffer under the lock, publish over the network outside the lock.
-2. **Consumer announced STATE online before subscribing to data → the flush outran the subscription and the backlog was lost.** Initially only seq=3 arrived. **Fix:** the host subscribes to `spBv1.0/<group>/#` **before** publishing STATE online → 3, 4, 5 all arrive.
+## Findings & Mitigations
 
-## Decision (governance — resolving the multi-consumer contradiction)
+Two concurrency and ordering defects were identified and resolved during the experiment:
 
-- **Designate exactly one system of record** (typically the historian / UNS recording layer) as the primary host, and gate store-and-forward on its availability only. All other consumers (analytics, dashboards, …) are **best-effort live subscribers**, and they recover current state via **Sparkplug-aware broker certificates (ADR-0002)** — not via store-and-forward.
-- **Do not try to make every consumer primary** — it is semantically contradictory (an edge cannot satisfy N STATE signals at once).
-- The role split: primary-host store-and-forward = *completeness of the recording layer*; aware-broker retained certs = *current state for arbitrary consumers*. This split is the governance answer to the "Sparkplug (n:1) ↔ UNS (n:m)" gap.
+1. **Deadlock when flushing from the Paho callback thread**
+   - **Cause:** Calling synchronous `client.publish` inside the STATE receive callback (the communications thread) caused mutual blocking at seq=4.
+   - **Mitigation:** Isolate the flush on a separate worker thread. Snapshot the buffer inside the lock, and publish over the network asynchronously outside the lock.
+2. **Backlog loss from publishing STATE online before subscribing to data topics**
+   - **Cause:** The consumer published STATE online before subscribing to the data topics, so the edge's fast flush outran subscription establishment and the early backlog was lost (initially only seq=3 arrived).
+   - **Mitigation:** Enforce ordering so the host finishes subscribing to `spBv1.0/<group>/#` before publishing STATE online, ensuring 3, 4, 5 all arrive.
+
+## Decision
+
+- **Single Store-and-Forward target:** Designate exactly one system of record (typically the historian or UNS persistent recording layer) as the Primary Host, and gate store-and-forward solely on its availability.
+- **Do not try to make every consumer primary:** Doing so is semantically contradictory because an edge cannot satisfy N STATE signals at once.
+- **Separate state synchronization for other consumers:** General analytics and dashboard consumers operate as best-effort live subscribers and recover current state via Sparkplug-aware broker certificates (ADR-0002), not via store-and-forward.
+- **Clear split of roles and responsibilities:**
+  - Primary Host Store-and-Forward: guarantees *completeness* of the recording layer.
+  - Aware-Broker Retained Certificate: provides immediate *current state* synchronization for arbitrary consumers.
+  This role split is the governance answer to the Sparkplug (n:1) ↔ UNS (n:m) gap.
 
 ## Consequences
 
-- **Primary-host identity is a governance decision.** Edge configuration binds to a single `primaryHostId` → which system is the recording layer must be written down (namespace standard §8).
-- Multi-consumer current state depends on ADR-0002 (aware broker).
-- **Flush QoS choice** (0 vs 1) is a completeness trade-off — if recording-layer completeness matters, flush at QoS 1 with a persistent buffer.
-- Code lessons: never publish from a Paho callback thread (snapshot then separate thread); consumers must "subscribe, then declare online".
+- **Primary Host identity is a governance decision:** Because edge configuration binds to a single `primaryHostId`, which layer operates as the system of record must be documented in the namespace standard (`namespace-standard.md` §8).
+- **Multi-consumer state recovery:** Current-state synchronization for consumers joining at arbitrary times depends on ADR-0002 (Aware Broker).
+- **Flush QoS trade-off:** The flush QoS choice (0 vs 1) is a completeness trade-off; when strict recording-layer completeness is required, configure flush delivery with QoS 1 and a persistent disk buffer.
+- **Code lessons:** Never publish from a Paho callback thread (snapshot under the lock, then publish from a separate thread), and consumers must subscribe first and then declare STATE online.
 
 ## Links
 
-- Code: [`src/main/java/yggdrasil/sparkplug/`](../../src/main/java/yggdrasil/sparkplug/) — `PrimaryHost`, `SfEdgeNode`, `StateStoreForwardDemo`
-- Thematically paired with ADR-0002 (late joiner) — both govern how consumers obtain state
+- Source code: [`src/main/java/yggdrasil/sparkplug/`](../../src/main/java/yggdrasil/sparkplug/) — `src/main/java/yggdrasil/sparkplug/{PrimaryHost,SfEdgeNode,StateStoreForwardDemo}.java`
+- Related ADR: ADR-0002 (Late Joiner state synchronization) — thematically paired, as both govern how consumers obtain state
