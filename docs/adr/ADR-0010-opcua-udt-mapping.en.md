@@ -1,4 +1,4 @@
-# ADR-0010 — OPC UA information model → Sparkplug UDT mapping governance (English translation)
+# ADR-0010 — OPC UA information model → Sparkplug UDT mapping governance and Loss Ledger (English translation)
 
 - Status: **Accepted (PoC)**
 - Date: 2026-06-10
@@ -6,56 +6,63 @@
 
 ## Context
 
-For an enterprise UNS to carry OT semantics first-class, the OPC UA **information model** (ObjectType subtype inheritance + `HasInterface` multiple inheritance + NodeIds + EURange/EngineeringUnits + 32-bit StatusCodes + 100 ns/1601 DateTime) must be mapped onto Sparkplug **UDTs** (flat templates without inheritance, edge-local integer aliases, ms/1970 DateTime, 3-state quality). The two type systems differ in expressive power, so this mapping is **not lossless**. Most Sparkplug/UNS practitioners come from the IT/MQTT side and never touch the OPC UA type system — this ADR governs that hardest OT↔IT seam with **working code plus an explicit loss ledger**.
+For an enterprise UNS to carry rich OT semantics intact, the OPC UA **information model** (ObjectType single inheritance + `HasInterface` multiple inheritance + NodeId identifiers + `EURange`/`EngineeringUnits` metadata + 32-bit `StatusCode` + 100 ns/1601 epoch `DateTime`) must be mapped onto Sparkplug **UDTs** (flat templates without inheritance, edge-local integer aliases, ms/1970 epoch `DateTime`, 3-state quality).
 
-The PoC demonstrates the full round trip live: Milo browse → `OpcUaTypeMapper` → `UdtDefinition` + `LossLedger` → ADR-0008 #608-style retained Definition + thin NDATA → consumer typed view + side-channel recovery (demo exit 0).
+Because the two type systems differ in structural expressive power, this conversion is inherently **lossy**. Most Sparkplug/UNS practitioners come from the IT/MQTT side and never touch the OPC UA type system. This ADR establishes an engineering standard for governing that OT↔IT seam systematically through **working code**, a quantitative **loss ledger** (`LossLedger`), and deterministic flattening rules.
+
+The PoC demonstrates the full round trip live using Eclipse Milo: live browse → `OpcUaTypeMapper` → `UdtDefinition` and `LossLedger` → ADR-0008 #608-style retained Definition publishing and thin `NDATA` transmission → consumer typed view reconstruction and side-channel data extraction (demo exits 0).
 
 ## Decision
 
-### 1. The loss boundary is a first-class output (not lossless)
+### Loss boundary as a first-class artifact (Loss Ledger)
 
-- The DataType mapping (`UaDataTypeMapper`) assigns each member a **LossClass** (CLEAN / PRECISION_LOSS / TYPE_IDENTITY_LOSS / SIDE_CHANNEL_REQUIRED), aggregated by a `LossLedger`. The demo prints a per-member ledger plus a summary (e.g. "9 members: 8 clean / 1 side-channel preserved / 0 type-identity lost") — honesty as a visible artifact.
-- **Lossless truth is preserved verbatim in side-channel properties:**
-  - `ua_statuscode` (UInt32) — the original 32-bit StatusCode. Even an Uncertain that the quality projection (#603-style) flattens to GOOD is recoverable here from the severity bits. Demo: `ua_statuscode=0x40000000 severity=Uncertain (quality projection=GOOD; the truth is in ua_statuscode)`.
-  - `ua_ticks` (Int64) — the original 100 ns/1601 ticks of DateTime members. Sparkplug ms/1970 loses 10,000× precision plus the epoch, so sequence-of-events / sub-ms fidelity is recovered from these ticks.
-- The side-channel is built by a new pure `OpcUaThinCodec` as an extended PropertySet **without touching** the ADR-0008 `ThinCodec` (its signatures/tests unchanged).
+- The DataType mapping engine (`UaDataTypeMapper`) classifies each member by **LossClass** (`CLEAN`, `PRECISION_LOSS`, `TYPE_IDENTITY_LOSS`, `SIDE_CHANNEL_REQUIRED`) and aggregates the results in a `LossLedger`. `UaDataType` covers 11 representative OPC UA built-in DataTypes (`Boolean`, `Int32`, `UInt32`, `Int64`, `Float`, `Double`, `String`, `DateTime`, `Guid`, `LocalizedText`, `StatusCode`) plus `UNKNOWN`; together they cover all four `LossClass` categories.
+- The `LossLedger` summary format is `"N members: X clean / Y side-channel preserved / Z type-identity lost"`. The demo prints a per-member ledger together with this summary; the demo model produces `9 members: 8 clean / 1 side-channel preserved / 0 type-identity lost`, making honesty about loss a visible artifact.
+- **Lossless data preserved in parallel via side-channel properties:**
+  - `ua_statuscode` (`UInt32`) — preserves the original 32-bit raw `StatusCode`. Even an `Uncertain` status that the #603-style Sparkplug quality projection flattens to `GOOD` remains fully recoverable from the severity bits. For each side-channel member, the demo prints the raw `ua_statuscode` in hexadecimal, its severity name, and the quality projection, noting that the truth is in `ua_statuscode`.
+  - `ua_ticks` (`Int64`) — preserves the original 100 ns/1601 epoch ticks of `DateTime` members verbatim. Sparkplug ms/1970 truncation loses 10,000× time resolution plus the epoch, so sequence-of-events and sub-millisecond fidelity are recovered from these ticks.
+- A pure `OpcUaThinCodec` transparently builds the side-channel as an extended `PropertySet` without changing the ADR-0008 `ThinCodec` (leaving its interface, signatures, and tests untouched).
 
-### 2. Flattening rules (`TypeFlattener` — the core governance logic)
+### Deterministic flattening rules (`TypeFlattener`)
 
-Deterministic member order = ① target's own members (declaration order) → ② supertype chain's own members (upward) → ③ each interface in `HasInterface` order (including interface supertype chains). This order is the **alias input** (ADR-0008's `alias = i + 1`).
+Member ordering is established deterministically as follows, and this order serves directly as the input to metric alias assignment (`alias = i + 1`):
 
-- **Subtype override = most-derived wins:** if the same member name exists on both the derived and a supertype, the most derived declaration's type/engineering info is adopted (position fixed), with both OWN and SUPERTYPE recorded in provenance. **Not a conflict.**
-- **Interface dedup:** two interfaces declaring the same member with the same type → a single `FlatMember` (provenance = both INTERFACEs). **On a type conflict**, a `Conflict` is surfaced with a **deterministic fallback** (first occurrence adopted, conflict recorded — never dropped).
-- **ObjectType-own wins:** when an ObjectType member collides with an interface member of the same name, own wins (if OWN/SUPERTYPE is involved it is an override, not a conflict).
+1. Target's own members (declaration order)
+2. Supertype chain's own members (upward traversal)
+3. Interface members linked via `HasInterface` in interface order (including interface supertype chains)
 
-### 3. Alias = flattening order
+- **Subtype override (most-derived wins):** When a member with the same name appears on both a derived type and a supertype, the most-derived declaration's type and engineering metadata are adopted with its position fixed, and both `OWN` and `SUPERTYPE` are recorded in provenance. This is an override, not a conflict.
+- **Interface deduplication and conflict resolution:** When multiple interfaces declare a member with the same name and type, they are consolidated into a single `FlatMember` (with both `INTERFACE` entries recorded in provenance). When their types conflict, a `Conflict` is explicitly recorded and a deterministic fallback is applied (first occurrence adopted; never dropped).
+- **ObjectType-own members take precedence:** When an ObjectType's own member collides with an interface member of the same name, the ObjectType member wins (when `OWN`/`SUPERTYPE` is involved it is treated as an override, not a conflict).
 
-Aliases are `i + 1` in the deterministic flattening order (isomorphic to ADR-0008's `DefinitionCodec.aliasOf`, round-trip verified). An alias is an edge-local within-BIRTH identifier, not a portable NodeId. Alias stability is a governance policy (defending consumers that cache across a missed rebirth + stable historian keys), not a correctness invariant.
+### Next-generation Sparkplug mapping alignment (#608/#607/#603)
 
-### 4. The OT-side implementation of the #608/#607/#603 convergence
+- **#608 Definition:** Aligned isomorphically with OPC UA's separation of `TypeDefinition` from instances. The ADR-0007 registry serves as the authority, and the retained Definition is the wire truth.
+- **#607 PropertySet:** Maps OPC UA `EngineeringUnits` (`EUInformation`) and `EURange` to Sparkplug metadata (`engUnit`/`engLow`/`engHigh`).
+- **#603 Quality:** Projects OPC UA `StatusCode` severity onto Sparkplug's 3-state quality (`GOOD`, `STALE`, `BAD`) as a lossy compression (see Scope limitations below).
 
-- #608 Definition ≅ how OPC UA separates TypeDefinition from instances → the ADR-0007 registry is the authority, the retained Definition is the wire truth.
-- #607 engUnit/engLow/engHigh ↔ OPC UA `EngineeringUnits` (EUInformation) / `EURange`.
-- #603 quality (GOOD/STALE/BAD) ↔ a **lossy projection** of StatusCode severity (see limits below).
+### Alias assignment policy (alias = flattening order)
 
-## Known limits / out of scope (stated honestly)
+Aliases are `i + 1` in the deterministic flattening order, isomorphic to ADR-0008's `DefinitionCodec.aliasOf` (round-trip verified). An alias is an edge-local identifier within a `BIRTH`, not a portable `NodeId`. Alias stability is a governance policy (protecting consumers that cache across a missed rebirth and keeping historian keys stable), not a correctness invariant.
 
-- **Diamond-inheritance traversal limit (OUT OF SCOPE, documented):** `TypeFlattener` has no visited-set. If a node is reachable via two interface paths (a diamond), it is **traversed twice** → duplicated provenance / possible spurious Conflicts. OPC UA type graphs are acyclic, so no infinite loops/crashes. It does not occur in the PoC model, and the general fix (per-node visited-set + provenance merge) is out of PoC scope.
-- **Multi-server alias namespacing = design only (out of scope):** aggregating multiple OPC UA servers under one edge makes each server emit the same aliases, violating edge-scope uniqueness. The registry must namespace alias spaces per source. Needs two servers → recorded as design only.
-- **BIRTH-time definition freeze gap:** the whole ObjectType is browsed and members frozen at BIRTH time. Address spaces are dynamic — members appearing after BIRTH require redeclaration via rebirth (= worsens BIRTH storms). This PoC does a one-shot browse→freeze only.
-- **How common is interface multiple inheritance in practice:** OPC UA Part 3 defines **single-inheritance semantics only** for ObjectTypes — multiple inheritance happens **only via `HasInterface` (+`HasAddIn`)** (introduced in 1.04). The Machinery (OPC 40001) / DI (OPC 10000-100) nameplates (`IVendorNameplateType`/`ITagNameplateType`) are all interface-based → **interface flattening is effectively table stakes on information-model-rich servers**. Conversely, flat tag servers (Kepware-style) have no ObjectTypes at all, so ObjectType→UDT mapping is moot there → out of scope.
-- **Honesty of the Uncertain→GOOD projection:** generic Uncertain projects to GOOD in quality (a loss); only `UncertainLastUsableValue`-class codes map to STALE. **Uncertain ≢ STALE** (treating them as equivalent makes a historian misread an on-time value as stale). The lossless truth is always in `ua_statuscode`, and the demo proves it by decoding the severity bits.
-- Other non-goals: flat tag-server folder browsing, RBE ↔ OPC UA subscription impedance (polling only), single-seq serialization across multiple servers, ModellingRule enforcement (metadata preserved only), nested Structures → nested UDTs, all 25 built-in DataTypes (11 representative ones cover all four LossClasses), error handling/reconnect/HA.
+## Scope limitations
+
+- **Diamond-inheritance traversal limit (out of scope, documented):** `TypeFlattener` does not maintain a visited-set. If a node or interface is reachable via two diamond paths, it is traversed twice, which can produce duplicated provenance or spurious `Conflict` reports. Because OPC UA type graphs are acyclic, infinite loops or crashes do not occur. This pattern does not arise in the PoC model, and the general fix (per-node visited-set plus provenance merge) is out of PoC scope.
+- **Multi-server alias namespacing (design only, out of scope):** Aggregating multiple OPC UA servers under a single edge causes each server to emit overlapping aliases, violating edge-scope uniqueness. The central registry must namespace alias spaces per server/source. Because exercising this requires multiple servers, it is recorded as design only.
+- **BIRTH-time definition freeze gap:** The entire ObjectType is browsed and its members are frozen at `BIRTH` time. Because OPC UA address spaces are dynamic, members appearing after `BIRTH` require redeclaration via a rebirth (which worsens `BIRTH` storms). This PoC performs a one-shot browse-and-freeze only.
+- **Prevalence of `HasInterface` multiple inheritance in practice:** OPC UA Part 3 defines single-inheritance semantics only for ObjectTypes; multiple inheritance occurs only via `HasInterface` (and `HasAddIn`), introduced in OPC UA 1.04. Machinery (OPC 40001) and DI (OPC 10000-100) nameplates (`IVendorNameplateType`/`ITagNameplateType`) are all interface-based, making interface flattening effectively table stakes on information-model-rich servers. Conversely, flat tag servers (Kepware-style) have no ObjectTypes at all, so ObjectType→UDT mapping is moot there and out of scope.
+- **Semantic loss in the `Uncertain` → `GOOD` quality projection:** Generic `Uncertain` can be interpreted under the specification as an on-time usable value and therefore projects to `GOOD` in Sparkplug quality (a loss); only `UncertainLastUsableValue`-class codes map to `STALE`. `Uncertain ≢ STALE` — treating them as equivalent causes a historian to misread an on-time value as stale. Consumers requiring accurate field diagnostics must read the `ua_statuscode` side-channel, where the lossless truth is always preserved (and verified in the demo by decoding the severity bits).
+- **Other non-goals:** Flat tag-server folder browsing, RBE ↔ OPC UA subscription impedance (polling only), single-`seq` serialization across multiple servers, `ModellingRule` enforcement (metadata preserved only), nested `Structures` → nested UDTs, all 25 built-in DataTypes (the 11 representative ones cover all four `LossClass` values), and error handling, reconnect, or HA.
 
 ## Consequences
 
-- The OPC UA type system (inheritance, interface multiple-inheritance, NodeIds, EURange, StatusCode) → UDT mapping exists as **working code with a loss ledger** — OT information-model governance as proof rather than design. Direct reuse of ADR-0007 (authority) and ADR-0008 (#608/#607/#603) keeps this work consistent with the rest of the ADR series.
-- The pure core (`UaDataTypeMapper`/`TypeFlattener`/`OpcUaTypeMapper`/`LossLedger`/`OpcUaThinCodec`) is TDD-verified without a server; the live shells (`OpcUaBrowser`/`OpcUaInstanceReader`/demo) exercise the same code live — conflict cases that fixtures can't produce are still strongly covered by unit tests.
-- All limits documented (diamond traversal, multi-server aliases, BIRTH freeze, Uncertain projection) — making the loss boundary explicit, never hiding it, is the design principle.
+- **Transparent governance of OT information models:** Mapping the OPC UA type system (inheritance, `HasInterface` multiple inheritance, `NodeIds`, `EURange`, `StatusCode`) to Sparkplug UDTs exists as working code with a quantitative `LossLedger`, proving the reliability of OT-IT data integration in code rather than only on paper. Direct reuse of ADR-0007 (authority) and ADR-0008 (#608/#607/#603) keeps this decision consistent with the rest of the ADR series.
+- **Verification hermeticity:** Separating live Milo-based OPC UA server integration (`OpcUaBrowser`/`OpcUaInstanceReader`/demo) from the pure core (`UaDataTypeMapper`/`TypeFlattener`/`OpcUaTypeMapper`/`LossLedger`/`OpcUaThinCodec`) yields a 100% reproducible TDD unit test suite with no external service dependencies, while still covering conflict cases that live fixtures cannot easily produce.
+- **Explicit loss boundary:** Documenting all known limits (diamond traversal, multi-server alias namespacing, `BIRTH`-time freeze, `Uncertain` projection) upholds the core design principle of exposing the loss boundary rather than hiding it.
 
 ## Links
 
 - Code (pure + shells): [`src/main/java/yggdrasil/sparkplug/opcua/`](../../src/main/java/yggdrasil/sparkplug/opcua/)
-- Demo: [`src/main/java/yggdrasil/sparkplug/OpcUaUdtBridgeDemo.java`](../../src/main/java/yggdrasil/sparkplug/OpcUaUdtBridgeDemo.java)
+- Live demo: [`src/main/java/yggdrasil/sparkplug/OpcUaUdtBridgeDemo.java`](../../src/main/java/yggdrasil/sparkplug/OpcUaUdtBridgeDemo.java)
 - Simulator: [`opcua-sim-server.py`](../../opcua-sim-server.py)
 - Prior: ADR-0005 (UDT SemVer), ADR-0007 (registry gate), ADR-0008 (#608/#607/#603), [namespace-standard §2/§5](../namespace-standard.en.md)

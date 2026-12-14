@@ -1,4 +1,4 @@
-# ADR-0008 — Schema↔data separation + property/quality governance (Sparkplug 4.0 concept prototype) (English translation)
+# ADR-0008 — Schema↔data separation (#608) + property/quality governance (#607/#603) (Sparkplug 4.0 concept prototype) (English translation)
 
 - Status: **Accepted (prototype)**
 - Date: 2026-06-10
@@ -6,19 +6,25 @@
 
 ## Context
 
-The Sparkplug 4.0 issue set (eclipse-sparkplug/sparkplug #599–#610, 2026-05) is converging toward OPC UA semantics, with three strands at the core: **[#608](https://github.com/eclipse-sparkplug/sparkplug/issues/608) Definition messages (schema↔data separation)**, **[#607](https://github.com/eclipse-sparkplug/sparkplug/issues/607) payload-level properties**, and **[#603](https://github.com/eclipse-sparkplug/sparkplug/issues/603) richer qualities**. This ADR explores that direction as working code.
+The Sparkplug 4.0 standardization discussion (eclipse-sparkplug/sparkplug #599–#610, 2026-05) is converging toward OPC UA semantics, with three core strands:
 
-## Honesty (important)
+1. **[#608](https://github.com/eclipse-sparkplug/sparkplug/issues/608) Definition messages (schema↔data separation)**
+2. **[#607](https://github.com/eclipse-sparkplug/sparkplug/issues/607) Payload-level properties (declaring metadata such as engineering units)**
+3. **[#603](https://github.com/eclipse-sparkplug/sparkplug/issues/603) Richer qualities (per-metric data quality)**
 
-Sparkplug 4.0 is **unreleased** and its wire format is **not final**. This PoC implements the *concepts* using Sparkplug 3.0 primitives (Template/PropertySet) — it is not a spec implementation, and the eventual 4.0 wire format may differ. Stated in the demo banner and here.
+This reflects the growing recognition of industrial OT information-model governance at the standard specification level. This ADR explores and pre-validates these next-generation concepts as working code.
+
+## Prototype Scope and Constraints
+
+Sparkplug 4.0 is an **unreleased** specification undergoing standardization and its final wire format is **not final**. This implementation is a **proof-of-concept prototype (PoC)** that models these next-generation *concepts* using Sparkplug 3.0 primitives (Template and PropertySet) — it is not a formal specification implementation, and the eventual 4.0 wire format may differ. This caveat is stated in both the demo banner and here.
 
 ## Decision
 
-1. **Schema separation (#608-like).** Instead of inlining the full UDT definition into every NBIRTH, a Definition built from the registry (the source of truth, ADR-0007) is published **once, retained**, to `spBv1.0/{group}/DEFINITION/{edge}/{ref}`. Data references it via a thin `schemaRef` (e.g. `Motor@1.1.0`). Consumers learn schemas from the retained Definition on connect (same shape as the ADR-0002 state-on-connect pattern).
-2. **Alias convention.** Aliases are derived deterministically from the (immutable) member order of the registry definition (`alias = i + 1`) — no alias map on the wire, both sides reconstruct it identically.
-3. **Metadata (#607-like).** Member `engUnit` declared in the Definition's PropertySet.
-4. **Quality (#603-like).** Thin metrics carry a `quality` property (StatusCode-ish: GOOD/STALE/BAD). The consumer flags BAD/STALE/missing quality as governance violations.
-5. **BIRTH-storm reduction.** With the schema out of the birth path, reconnect/rebirth NBIRTHs get thin: measured **328 B (inline types) vs 162 B (schemaRef)** per birth in this PoC. Directly relevant to the thundering-herd problem when a broker bounce makes every node re-BIRTH at once.
+1. **Schema separation and single retained publish (#608-like).** Instead of inlining full large UDT definitions into every NBIRTH, a Definition built from the central registry (the source of truth, ADR-0007) is published **once, retained**, to `spBv1.0/{group}/DEFINITION/{edge}/{ref}`. Data payloads carry only a thin schema reference (`schemaRef`, e.g. `Motor@1.1.0`). Consumers learn the schema once from the retained Definition on connect (the same shape as the ADR-0002 state-on-connect pattern).
+2. **Deterministic metric alias convention.** Aliases are derived deterministically from the immutable member order of the ADR-0007 `UdtDefinition` (`alias = i + 1`), so no redundant alias mapping table needs to be sent on the wire and both sides reconstruct it identically.
+3. **Metadata contract declaration (#607-like).** Member engineering units (`engUnit`) are formally declared in the Definition's PropertySet.
+4. **Quality status projection (#603-like).** Thin metrics carry a `quality` property (StatusCode-like: GOOD/STALE/BAD), enabling consumers to detect BAD/STALE/missing quality and flag or quarantine them as governance violations.
+5. **BIRTH-storm (thundering-herd) mitigation.** With the schema removed from the birth path, reconnect/rebirth NBIRTH bandwidth drops significantly: measured **328 B (inline types) vs 162 B (schemaRef)** per birth in this PoC (**166 B saved per birth**). This directly addresses the thundering-herd problem when a broker restart causes every node to re-BIRTH at once.
 
 ```mermaid
 sequenceDiagram
@@ -37,20 +43,21 @@ sequenceDiagram
 
 ### Wire-behavior findings (worth noting for #608)
 
-- **Retained Definitions are delivered twice** to a consumer that is both subscribed live and receiving the retained copy (retained-on-subscribe + live publish in the same session). Consumer-side schema learning must therefore be **idempotent**. Our `learn()` returns `LEARNED_NEW / UNCHANGED / REDEFINED`:
-  - `UNCHANGED` — same ref@version, identical content: ignore (the normal duplicate case).
-  - `REDEFINED` — same ref@version, *different* content: an **immutability violation**; first definition wins and an alert is raised (a governance signal, not a silent overwrite).
-- The issue text for #608 proposes a monotonically updated **Config ID** carried in every message; this prototype instead uses a **content-addressed reference** (`name@semver`). The trade-off: a Config ID detects "definition changed" cheaply but says nothing about *what* changed; a versioned ref ties redefinition-mismatch handling to an external authority and makes compatibility checking (ADR-0007) possible.
+- **Retained Definitions are delivered twice** to a consumer that is both subscribed live and receiving the retained copy (retained-on-subscribe + live publish in the same session). Consumer-side schema learning must therefore be **idempotent**. `SchemaResolver.learn()` returns `LearnResult` (`LEARNED_NEW`, `UNCHANGED`, or `REDEFINED`):
+  - `LEARNED_NEW` — first time seeing this `ref@version`: store the definition.
+  - `UNCHANGED` — same `ref@version`, identical content: an idempotent no-op (retained re-delivery or republish).
+  - `REDEFINED` — same `ref@version`, *different* content: an **immutability violation**; the original definition is kept (first definition wins) and the consumer prints a line stating that the DEFINITION redefinition was rejected as an immutability violation (a governance signal, not a silent overwrite).
+- Upstream issue eclipse-sparkplug/sparkplug#608 (Definition Message, opened 2026-05-27) proposes a **Config ID** that must be updated whenever the definition changes and must be present in every BIRTH/DEATH/DATA message; this prototype instead uses a **versioned reference** (`name@semver`). The trade-off: a Config ID detects change cheaply but says nothing about *what* changed; a versioned ref (`name@semver`) ties redefinition handling to an external authority and allows ADR-0007 compatibility checks.
 
 ## Consequences
 
-- Governance: schema authority (registry) + metadata contract (engUnit) + runtime quality become first-class; consumer-side resolution & validation exist as working code.
-- OPC UA convergence mapping with **explicit loss boundaries**: the 3-state quality is a *projection* of the 32-bit StatusCode (and Uncertain ≠ STALE) — lossless preservation means carrying the StatusCode verbatim as a UInt32 property; engUnit/EURange map to metric PropertySets, not Template Parameters. See ADR-0010.
-- Limitations (PoC): node-level only (no DBIRTH/device), full-member publishes only, no runtime drift admission, and the real Sparkplug 4.0 wire format may differ.
+- **Information-model governance:** schema authority (registry), metadata contract (`engUnit`), and runtime quality (`quality`) become first-class pipeline elements, with consumer-side resolution and validation implemented as working code.
+- **OPC UA mapping with explicit loss boundaries:** Sparkplug's 3-state quality is a compressed *projection* of the 32-bit OPC UA StatusCode (and Uncertain is not the same as STALE). When lossless preservation is required, the raw StatusCode is carried verbatim alongside it as a UInt32 property; `engUnit`/EURange map to metric PropertySets, not Template Parameters (see ADR-0010).
+- **Limitations (PoC scope):** node-level UDTs only — the code publishes NBIRTH and NDATA only (no DBIRTH/device messages), full-member publishes only, no runtime drift admission (a dynamic runtime schema-evolution approval engine is deferred to follow-up work), and the final Sparkplug 4.0 wire format may differ.
 
 ## Links
 
 - Code: [`src/main/java/yggdrasil/sparkplug/spb40/`](../../src/main/java/yggdrasil/sparkplug/spb40/)
-- Demo: [`src/main/java/yggdrasil/sparkplug/Spb40Demo.java`](../../src/main/java/yggdrasil/sparkplug/Spb40Demo.java)
-- Prior: ADR-0007 (registry gate), ADR-0002 (late joiner)
-- Referenced by: ADR-0010 (OPC UA mapping — reuses this Definition/thin codec)
+- Live demo: [`src/main/java/yggdrasil/sparkplug/Spb40Demo.java`](../../src/main/java/yggdrasil/sparkplug/Spb40Demo.java)
+- Prior: ADR-0002 (state restoration on connect / late joiner), ADR-0007 (schema registry gate)
+- Referenced by: ADR-0010 (OPC UA to UDT mapping — reuses this Definition/thin codec)
