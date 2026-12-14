@@ -16,7 +16,7 @@ The same code (`LateJoinerExperiment`) against two brokers. Measured: *while the
 - **B (aware):** A + `hivemq-sparkplug-aware-extension:4.33.4` (free OSS, prebuilt release).
   Run: `docker compose -f docker-compose.yml -f docker-compose.aware.yml up -d --force-recreate`
 
-## Findings (measured evidence)
+## 3. Findings (measured evidence)
 
 | | Current state on subscribe | Evidence |
 |---|---|---|
@@ -25,7 +25,7 @@ The same code (`LateJoinerExperiment`) against two brokers. Measured: *while the
 
 Broker log (B): `Extension "Sparkplug Aware Extension" version 4.33.4 started successfully`. The aware extension mirrors `NBIRTH` as a retained message under `$sparkplug/certificates/#`. See the follow-up section below for `DBIRTH` and `NDEATH` behavior.
 
-### Follow-up: certificate lifecycle (2026-12-13)
+### 3.1 Follow-up: certificate lifecycle (2026-12-13)
 
 `AwareCertLifecycleExperiment` (`src/main/java/yggdrasil/sparkplug/AwareCertLifecycleExperiment.java`) measured certificate lifecycle behavior on HiveMQ CE 2026.5 with `hivemq-sparkplug-aware-extension` 4.33.4 (default extension config). One synthetic edge (Tahu encoder) goes through five steps. After each step, a fresh clean-session subscriber subscribes to `$sparkplug/certificates/#` and `spBv1.0/Yggdrasil/#` and records what arrives within `2.5 s`. All certificates arrived with the retain flag set, and nothing retained arrived on `spBv1.0/#`.
 
@@ -44,7 +44,7 @@ Broker log (B): `Extension "Sparkplug Aware Extension" version 4.33.4 started su
 
 Run command: start the aware broker (`docker compose -f docker-compose.yml -f docker-compose.aware.yml up -d --force-recreate`), then run `mvn -q exec:java -Dexec.mainClass=yggdrasil.sparkplug.AwareCertLifecycleExperiment` (override broker URL with `-Dbroker=tcp://host:port`, default `tcp://localhost:1883`).
 
-### Follow-up: many edges (2026-12-14)
+### 3.2 Follow-up: many edges (2026-12-14)
 
 `AwareMultiEdgeExperiment` (`src/main/java/yggdrasil/sparkplug/AwareMultiEdgeExperiment.java`) measured certificate isolation and collection across multiple edges after recreating the broker container (`--force-recreate`; the data volume and earlier retained messages carried over, see §3.4) on HiveMQ CE 2026.5 and `hivemq-sparkplug-aware-extension` 4.33.4 with its default configuration. All births are published with QoS 1; after each step, a new clean-session subscriber subscribes to the filter shown and records messages for `2.5 s`.
 
@@ -63,7 +63,7 @@ Run command: start the aware broker (`docker compose -f docker-compose.yml -f do
 
 Run command: With the aware broker started as in §3.1, run `mvn -q exec:java -Dexec.mainClass=yggdrasil.sparkplug.AwareMultiEdgeExperiment` (edge count: `-Dedges=<n>`, default `50`; broker address: `-Dbroker=tcp://host:port`).
 
-### Follow-up: short certificate expiry (2026-12-14)
+### 3.3 Follow-up: short certificate expiry (2026-12-14)
 
 `AwareCertExpiryExperiment` (`src/main/java/yggdrasil/sparkplug/AwareCertExpiryExperiment.java`) measured certificate expiry after changing `sparkplug.systopic.msgExpiry=10` (shipped default `4294967296`) in the extension's `conf/config.properties`. One edge (`Yggdrasil/ExpiryEdge`) stays connected throughout with no `NDEATH`. Each late subscriber is a new clean-session MQTT 3.1.1 client that subscribes to that edge's certificate topics and records messages for `1 s`.
 
@@ -79,7 +79,7 @@ Run command: With the aware broker started as in §3.1, run `mvn -q exec:java -D
 
 Run command: Copy the extension's `conf/config.properties` with `sparkplug.systopic.msgExpiry=10`, start the aware broker with it, and run `mvn -q exec:java -Dexec.mainClass=yggdrasil.sparkplug.AwareCertExpiryExperiment` (`-Dwindow=<s>` sets how long X1 polls, default `16`).
 
-### Follow-up: broker restart (2026-12-14)
+### 3.4 Follow-up: broker restart (2026-12-14)
 
 `AwareCertRestartExperiment` (`src/main/java/yggdrasil/sparkplug/AwareCertRestartExperiment.java`) measured whether certificates survive a broker restart on HiveMQ CE 2026.5 and `hivemq-sparkplug-aware-extension` 4.33.4 with its default configuration. The class has two modes so the broker can be restarted between them: `seed <definition>` connects an edge `Yggdrasil/RestartEdge`, publishes NBIRTH and DBIRTH(D1) with QoS 1, and drops the connection without NDEATH or DISCONNECT; `check <label>` starts a new clean-session subscriber and records that edge's certificates for 2.5 s. Because the `hivemq/hivemq-ce` image declares `/opt/hivemq/data` as a volume and the lab compose file mounts no named volume there, Docker attaches an anonymous volume to the container.
 
@@ -98,7 +98,7 @@ Run command: Copy the extension's `conf/config.properties` with `sparkplug.systo
 
 Run command: start the aware broker as in §3.1, run `mvn -q exec:java -Dexec.mainClass=yggdrasil.sparkplug.AwareCertRestartExperiment -Dexec.args="seed v1"`, restart the broker in one of the ways above (`docker restart sparkplug-hivemq-ce`, etc.), and run it again with `-Dexec.args="check R1"`.
 
-### Real Muninn edge: evidence from the JSON bridge gate (2026-12-14)
+### 3.5 Real Muninn edge: evidence from the JSON bridge gate (2026-12-14)
 
 No new experiment class was added. The evidence comes from the JSON bridge gate `scripts/run-json-bridge-muninn-gate.sh` (procedure and records in `docs/reproduce/json-bridge-muninn.md`), which runs the Bifrost OPC UA simulator -> real Muninn edge -> HiveMQ CE 2026.5 with the Sparkplug Aware Extension 4.33.4 -> `JsonBridgeMain` and judges the result with `scripts/check-json-bridge-muninn.py`. It runs on the node path and, with `--device`, on the device path (`DBIRTH`/`DDATA`). The gate passed on both paths locally (Windows Docker Desktop, 2026-12-13 and 2026-12-14) and in GitHub Actions (runs 49172215812, 49174467212, and 49187084349 on 2026-12-13/14), and is run manually before merging changes to Muninn or Bifrost.
 

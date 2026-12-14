@@ -83,7 +83,7 @@ The status topic is `uns/v1/{group}/{edge}/_status/state`, published as retained
 
 `online` is the Sparkplug connection state, and `ready` indicates whether the data can be trusted. `ref` and `version` come from configuration. While an edge is waiting for its certificate NBIRTH, `_status` also carries a `recovery` object with `since` (bridge clock time in epoch milliseconds when the wait began) and `overdue` (boolean). A `_status` without `recovery` means the edge is not waiting for a certificate.
 
-The bridge status topic is `uns/v1/_bridge/{bridgeId}` (retained), with `{"online": false}` set as the MQTT Will. Because retained `LIVE` values remain if the bridge terminates abnormally, consumers do not trust any `state` published by that bridge while this value is `false`.
+The bridge status topic is `uns/v1/_bridge/{bridgeId}` (retained), with `{"v":1,"online":false}` set as the MQTT Will. Because retained `LIVE` values remain if the bridge terminates abnormally, consumers do not trust any `state` published by that bridge while this value is `false`.
 
 | Event | Bridge behavior |
 | --- | --- |

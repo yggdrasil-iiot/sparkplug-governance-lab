@@ -33,7 +33,7 @@ Sparkplug B 표준 페이로드는 Protobuf 바이너리로 인코딩되므로, 
 - 기존 결정인 "브리지 장애 시 Rebirth를 통한 메트릭 카탈로그 재수집, 별칭 캐시 영속성"을 바꿉니다. 브리지는 NCMD를 발행하지 않고 aware 인증서에서 birth를 복구합니다(ADR-0002 §3.1). 영속 별칭 캐시도 두지 않고 세대마다 캐시를 다시 구성합니다.
 - 이 변경의 이유는 Muninn이 rebirth 재검증에 실패하면 피드를 종료하기 때문입니다. Primary Host가 아닌 브리지가 피드를 중단시킬 수 없도록 막습니다(ADR-0001).
 - JSON 토픽 경로를 `uns/v1/{group}/{edge}/{device}/{metricPath}`로 바꿉니다(네임스페이스 표준 §4).
-- 이 계약의 1차 범위, 2차 범위(`seq` 순서 처리), 3차 범위(인증서 복구), 4차 범위(입력 프로필과 digest 판정), 5차 범위(사라진 메트릭 정리)는 `JsonBridgeCore`(`src/main/java/yggdrasil/sparkplug/uns/`)에 구현되어 있으며, 선택 사항인 격리 토픽과 레지스트리 재검증은 아직 구현되지 않았습니다([계약 §10](../uns-json-bridge-contract.md)).
+- 이 계약의 1차 범위, 2차 범위(`seq` 순서 처리), 3차 범위(인증서 복구), 4차 범위(입력 프로필과 digest 판정), 5차 범위(사라진 메트릭 정리), 6차 범위(복구 지연 경보), 7차 범위(선택 사항인 격리 토픽과 레지스트리 재검증), 8차 범위(birth 없는 DATA 계수), 9차 범위(대기 시간 실행 인자)까지 모든 범위가 `JsonBridgeCore`(`src/main/java/yggdrasil/sparkplug/uns/`)에 구현되어 있습니다([계약 §10](../uns-json-bridge-contract.md)).
 
 ## 5. 결과 및 영향 (Consequences)
 - **브리지 가용성 관리**: 브리지 기동 상태가 상위 IT 데이터 파이프라인의 핵심 선행 조건이 됩니다.
