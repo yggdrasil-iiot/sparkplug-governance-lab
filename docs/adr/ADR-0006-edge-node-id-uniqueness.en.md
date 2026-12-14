@@ -6,34 +6,42 @@
 
 ## Context
 
-Sparkplug identifies an edge by `group_id` + `edge_node_id`, and the MQTT **client-id** is usually derived from them. In a large or multi-integrator environment, what happens when the same id is issued twice?
+The Sparkplug B specification identifies an edge node on the network by the combination of `group_id` and `edge_node_id`, and the MQTT `client_id` is usually derived from this identifier scheme.
 
-## Experiment (measured)
+In a large manufacturing plant or a brownfield site where many system integrators (SIs) and vendors coexist, issuing the same identifier twice can cause broker-level session collisions and abnormal state transitions.
 
-Connect two EdgeNodes with the same group/edge (= same client-id):
+## Empirical Verification
 
-- A connects + NBIRTH → host receives it.
-- B connects with the **same client-id** → the broker disconnects A (`connection lost (32109) EOFException` = takeover).
-- A's disconnect is ungraceful → **A's LWT (NDEATH) fires** → host receives NDEATH.
-- B's NBIRTH → host receives NBIRTH again.
-- Resulting host log: **NBIRTH(A) → NDEATH(A) → NBIRTH(B)**. If both instances stay alive and keep reconnecting, this pattern becomes **flapping (a birth/death storm)**.
+Using `StolenSessionDemo`, we tested a scenario in which two EdgeNode instances (A and B) with the same `group_id` and `edge_node_id` (and therefore the same `client_id`) connect sequentially:
+
+- Instance A connects normally and publishes NBIRTH; the host receives it.
+- Instance B attempts to connect with the **same `client_id`**.
+- The broker forcibly disconnects the existing connection, instance A (`connection lost (32109) EOFException` — MQTT session takeover).
+- Because instance A's disconnect is ungraceful, the broker publishes its pre-registered LWT (Last Will and Testament) message, **NDEATH**, and the host receives it.
+- As instance B establishes its session, a new **NBIRTH** is published, and the host receives NBIRTH again.
+- Resulting host receive sequence: **NBIRTH(A) → NDEATH(A) → NBIRTH(B)**.
+
+When both instances stay alive with automatic reconnection enabled, this pattern repeats periodically, resulting in **flapping (a birth/death message storm)**.
 
 ## Findings
 
-- MQTT 3.1.1 takeover semantics: a new connection with an existing client-id makes the broker **drop the old connection**. A takeover-induced drop is treated as ungraceful → **the Will (NDEATH) is published**.
-- So an id collision is not a one-off accident but **state oscillation** (the device appears to die and come back repeatedly) + data attribution pollution + consumer confusion.
+- **Impact of MQTT 3.1.1 takeover semantics:** Under the MQTT 3.1.1 specification, a new connection with an existing `client_id` causes the broker to **drop the old connection**. A takeover-induced drop is treated as ungraceful, so the broker broadcasts the pre-registered LWT Will message (**NDEATH**) unintentionally.
+- **State integrity corruption:** An identifier collision is not a one-off communication fault. It causes continuous **state oscillation** (the device appears to go offline and come back online repeatedly), telemetry data attribution pollution, consumer confusion, and false alarms in upper monitoring systems.
 
-## Decision (governance)
+## Decision
 
-- **edge_node_id (and the derived client-id) must be globally unique enterprise-wide** — enforced at provisioning time. Naming conventions (site/area/edge) prevent collisions at the source (→ namespace standard §3).
-- A **central registry** manages id issuance and ownership (prevents duplicates across integrators/vendors).
-- **Broker-side defense:** client-id-based ACLs + **flap detection/alerting** (frequent reconnects in a short window) to catch storms early.
+- **Enforce enterprise-wide unique identifiers:** `edge_node_id` and the derived MQTT `client_id` must be globally unique across the enterprise and strictly verified at device provisioning time.
+- **Apply a hierarchical namespace naming convention:** Encode the physical and logical hierarchy using `:` as the level separator — `group_id` as `{Enterprise}:{Site}:{Area}` (e.g. `Acme:Busan:Press`) and `edge_node_id` as `{Line}:{Cell-or-Gateway}` — to prevent collisions across physical and logical domains at the source (→ namespace standard §2, §3).
+- **Operate a central identifier registry:** Manage device identifier issuance and ownership in a central registry to prevent duplicate issuance across vendors and system integrators.
+- **Broker-level monitoring and defense:**
+  - Apply `client_id` allowlist-based ACLs.
+  - Introduce **flap detection and alerting** (detecting frequent reconnects within a short window) to catch storms early.
 
 ## Consequences
 
-- The provisioning/registry process becomes a governance artifact.
-- Broker monitoring gains flap detection.
-- Directly tied to namespace naming — id uniqueness is part of the naming convention.
+- **Provisioning governance:** The provisioning and registry process becomes a governance artifact, and an identifier duplicate check becomes a required prerequisite step when onboarding equipment and configuring edge gateways.
+- **Broker monitoring:** Broker monitoring gains flap detection.
+- **Namespace standard alignment:** Identifier uniqueness is directly tied to namespace naming; the naming rules and constraints are specified in the namespace standard (namespace standard §3).
 
 ## Links
 
