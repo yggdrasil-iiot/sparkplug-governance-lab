@@ -2,20 +2,17 @@ name: json-bridge-gate
 
 # End-to-end JSON bridge gate with real Muninn input (docs/reproduce/json-bridge-muninn.md).
 # Not on pull requests or pushes: it needs Docker, sibling checkouts of Muninn and Bifrost, and about
-# 10 minutes. It runs when dispatched and once a week on main (Monday 03:17 UTC), so a change in Muninn
-# or Bifrost that breaks the gate shows up within a week. A scheduled run has no inputs, so it uses the
-# default refs below.
+# 10 minutes. It runs only when dispatched: before merging a Muninn or Bifrost change, dispatch it with
+# that branch as muninn_ref or bifrost_ref.
 # It runs scripts/run-json-bridge-muninn-gate.sh twice, on the node path and with --device,
 # using the script's own mvn build of the bridge. Muninn and Bifrost follow the refs given (by
 # default their main branches); each gate's logs/versions.txt records the commits, image digests
 # and tool versions it ran with. Actions are pinned to commit SHAs.
-# After a scheduled run, the report job keeps one issue titled as in REPORT_TITLE: a failed run opens it,
-# or comments on the open one, with a link to the run; a passing run closes the open one with a comment.
-# A dispatched run reports only when report_failure is set.
+# When report_failure is set, the report job keeps one issue titled as in REPORT_TITLE: a failed run
+# opens it, or comments on the open one, with a link to the run; a passing run closes the open one with
+# a comment.
 
 on:
-  schedule:
-    - cron: '17 3 * * 1'
   workflow_dispatch:
     inputs:
       muninn_ref:
@@ -103,7 +100,7 @@ jobs:
   report:
     name: report the run result
     needs: gate
-    if: ${{ !cancelled() && (github.event_name == 'schedule' || inputs.report_failure) }}
+    if: ${{ !cancelled() && inputs.report_failure }}
     runs-on: ubuntu-latest
     permissions:
       issues: write

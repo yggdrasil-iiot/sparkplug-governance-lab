@@ -99,7 +99,7 @@ UNS 환경에서는 다양한 엔터프라이즈 시스템(MES, 히스토리안,
 
 ### 3.5 실제 Muninn edge: JSON 브리지 게이트 근거 (2026-12-14)
 
-별도 실험 클래스는 추가하지 않았습니다. 근거는 JSON 브리지 게이트(`scripts/run-json-bridge-muninn-gate.sh`, 절차와 기록은 `docs/reproduce/json-bridge-muninn.md`)이며, Bifrost OPC UA 시뮬레이터 -> 실제 Muninn edge -> HiveMQ CE 2026.5(Sparkplug Aware Extension 4.33.4) -> `JsonBridgeMain` 구성을 `scripts/check-json-bridge-muninn.py`로 판정합니다. 이 게이트는 노드 경로와 `--device`를 지정한 디바이스 경로(`DBIRTH`/`DDATA`)에서 모두 동작합니다. 로컬(Windows Docker Desktop, 2026-12-13 및 2026-12-14)과 GitHub Actions(2026-12-13/14 실행 49172215812, 49174467212, 49187084349)에서 두 경로 모두 통과했으며, `main`에서 매주 실행됩니다.
+별도 실험 클래스는 추가하지 않았습니다. 근거는 JSON 브리지 게이트(`scripts/run-json-bridge-muninn-gate.sh`, 절차와 기록은 `docs/reproduce/json-bridge-muninn.md`)이며, Bifrost OPC UA 시뮬레이터 -> 실제 Muninn edge -> HiveMQ CE 2026.5(Sparkplug Aware Extension 4.33.4) -> `JsonBridgeMain` 구성을 `scripts/check-json-bridge-muninn.py`로 판정합니다. 이 게이트는 노드 경로와 `--device`를 지정한 디바이스 경로(`DBIRTH`/`DDATA`)에서 모두 동작합니다. 로컬(Windows Docker Desktop, 2026-12-13 및 2026-12-14)과 GitHub Actions(2026-12-13/14 실행 49172215812, 49174467212, 49187084349)에서 두 경로 모두 통과했으며, Muninn이나 Bifrost 변경을 병합하기 전에 수동으로 실행합니다.
 
 1. **브리지 재시작 후 NBIRTH 인증서 복구(4단계)**: 게이트의 4단계는 Muninn이 계속 동작하며 새 birth를 발행하지 않는 상태에서 브리지를 종료하고 다시 시작합니다. 재시작한 브리지는 1단계와 같은 `generation`에서 A의 관측 digest와 함께 정의 A를 `VERIFIED`, online, ready 상태로 보고합니다. 브리지는 NBIRTH 타임스탬프에서 `generation`을 계산하고 `spBv1.0/...` 메시지는 retained가 아니므로, Muninn의 `governed_definition` 메트릭이 담긴 원래 NBIRTH는 `$sparkplug/certificates/...`의 NBIRTH 인증서에서만 올 수 있습니다.
 2. **같은 generation의 DATA 복구와 DBIRTH 인증서(4단계)**: 4단계는 다음 DATA가 들어올 때 모든 값이 같은 `generation`에서 `LIVE`로 돌아오는지도 확인합니다. 브리지는 수락한 birth가 없으면 DATA를 거부하므로, 디바이스 경로에서 이 확인이 통과했다는 것은 브리지가 Muninn의 DBIRTH 인증서에서 디바이스 세션을 복구했다는 뜻입니다.
