@@ -40,7 +40,7 @@ git clone https://github.com/yggdrasil-iiot/sparkplug-governance-lab.git
 
 # 2. build bifrost (the governance product + gate CLIs + sim). Run once; the gate scripts reuse the jars.
 cd bifrost
-mvn install            # Java 17 · core 223 / heimdall 42 / gates 68 / sim 7 · BUILD SUCCESS
+mvn install            # Java 17 · core 897 / heimdall 178 / gates 143 / sim 65 · BUILD SUCCESS
 
 # 3. (edge gates 🐳 only) Docker Desktop up + host port 1883 free
 docker info >/dev/null 2>&1 && echo "docker ready"
@@ -142,8 +142,8 @@ This gate lives in this lab, not in `bifrost`, and is run from the lab root.
 
 | Gate | 🐳 | Proves | Evidence |
 |---|:--:|---|---|
-| [`run-json-bridge-muninn-gate.sh`](json-bridge-muninn.md) | 🐳 | End-to-end JSON bridge with real Muninn input on the node path, NDATA (contract §8 scenarios 2, 3, 5, 10, 13, 14, 15, 16, 19; 19/19 checks) | [`outputs/run-json-bridge-muninn-gate.log`](outputs/run-json-bridge-muninn-gate.log) (2026-12-13) |
-| [`run-json-bridge-muninn-gate.sh --device`](json-bridge-muninn.md) | 🐳 | End-to-end JSON bridge with real Muninn input on the device path, `--hierarchy` DBIRTH/DDATA (contract §8 scenarios 2, 3, 5, 10, 13, 14, 15, 16, 19; 19/19 checks) | [`outputs/run-json-bridge-muninn-gate-device.log`](outputs/run-json-bridge-muninn-gate-device.log) (2026-12-13) |
+| [`run-json-bridge-muninn-gate.sh`](json-bridge-muninn.md) | 🐳 | End-to-end JSON bridge with real Muninn input on the node path, NDATA (contract §8 scenarios 2, 3, 5, 10, 13, 14, 15, 16, 19; 24/24 checks, 11/11 tamperings caught) | [`outputs/run-json-bridge-muninn-gate.log`](outputs/run-json-bridge-muninn-gate.log) (2026-12-14) |
+| [`run-json-bridge-muninn-gate.sh --device`](json-bridge-muninn.md) | 🐳 | End-to-end JSON bridge with real Muninn input on the device path, `--hierarchy` DBIRTH/DDATA (contract §8 scenarios 2, 3, 5, 10, 13, 14, 15, 16, 19; 24/24 checks, 11/11 tamperings caught) | [`outputs/run-json-bridge-muninn-gate-device.log`](outputs/run-json-bridge-muninn-gate-device.log) (2026-12-14) |
 
 ## Measurements — reproduced live (the demos print the exact figures)
 

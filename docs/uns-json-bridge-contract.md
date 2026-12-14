@@ -83,7 +83,7 @@ Muninn README와 소스를 기준으로 정리한 전제이다.
 
 `online`은 Sparkplug 연결 상태이고 `ready`는 데이터를 신뢰할 수 있는지 나타낸다. `ref`와 `version`은 설정에서 가져온다. 엣지가 인증서 NBIRTH를 기다리는 동안에는 `_status`에 `recovery` 객체(`since`: 브리지 시계 기준 대기 시작 시각의 에포크 밀리초, `overdue`: 기한 초과 여부)가 실린다. `recovery`가 없으면 인증서를 기다리지 않는 상태이다.
 
-브리지 상태 토픽은 `uns/v1/_bridge/{bridgeId}`(retained)이며 MQTT Will로 `{"online": false}`를 설정한다. 브리지가 비정상 종료해도 retained `LIVE` 값이 남으므로 이 값이 `false`인 동안 소비자는 그 브리지가 발행한 모든 `state`를 신뢰하지 않는다.
+브리지 상태 토픽은 `uns/v1/_bridge/{bridgeId}`(retained)이며 MQTT Will로 `{"v":1,"online":false}`를 설정한다. 브리지가 비정상 종료해도 retained `LIVE` 값이 남으므로 이 값이 `false`인 동안 소비자는 그 브리지가 발행한 모든 `state`를 신뢰하지 않는다.
 
 | 사건 | 브리지 동작 |
 | --- | --- |
