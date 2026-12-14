@@ -105,7 +105,7 @@ The bridge status topic is `uns/v1/_bridge/{bridgeId}` (retained), with `{"onlin
 Using Aware certificates (measured 2026-12-13, ADR-0002, follow-up of 2026-12-13):
 - Certificates are the original birth payloads and persist after NDEATH. Only generation metadata is obtained from certificate births. Values stay `STALE` until new DATA arrives, and `online` stays undetermined until a live message arrives.
 - A new NBIRTH does not clear DBIRTH certificates from an earlier session. Any DBIRTH certificate whose payload timestamp is strictly earlier than the NBIRTH certificate timestamp for the same edge is discarded. Equal timestamps are valid (measured: same millisecond). Both timestamps come from the edge's own clock, so clock synchronization is not required. However, the edge must populate the payload timestamp, which Muninn does.
-- Certificates carry message expiry `sparkplug.systopic.msgExpiry` (default 4294967296 seconds). If an operator lowers this value and a certificate expires, the bridge keeps the edge `STALE` until the next live birth arrives.
+- Certificates carry message expiry `sparkplug.systopic.msgExpiry` (default 4294967296 seconds). Expiry counts from the birth and is not renewed by data, so even a connected edge's certificates disappear after that time (measured in ADR-0002 §3.3). If an operator lowers this value and a certificate expires, the bridge keeps the edge `STALE` until the next live birth arrives.
 
 The bridge does not publish NCMD or STATE. It is not a Primary Host, and because Muninn terminates its feed if rebirth re-verification fails, a non-Primary bridge must not risk stopping the feed.
 

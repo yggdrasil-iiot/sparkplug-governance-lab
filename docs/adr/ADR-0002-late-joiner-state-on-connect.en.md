@@ -44,6 +44,41 @@ Broker log (B): `Extension "Sparkplug Aware Extension" version 4.33.4 started su
 
 Run command: start the aware broker (`docker compose -f docker-compose.yml -f docker-compose.aware.yml up -d --force-recreate`), then run `mvn -q exec:java -Dexec.mainClass=yggdrasil.sparkplug.AwareCertLifecycleExperiment` (override broker URL with `-Dbroker=tcp://host:port`, default `tcp://localhost:1883`).
 
+### Follow-up: many edges (2026-12-14)
+
+`AwareMultiEdgeExperiment` (`src/main/java/yggdrasil/sparkplug/AwareMultiEdgeExperiment.java`) measured certificate isolation and collection across multiple edges on a fresh broker (`--force-recreate`) running HiveMQ CE 2026.5 and `hivemq-sparkplug-aware-extension` 4.33.4 with its default configuration. All births are published with QoS 1; after each step, a new clean-session subscriber subscribes to the filter shown and records messages for `2.5 s`.
+
+| Step | Edge action | What the late subscriber received |
+| --- | --- | --- |
+| M1 | Three edges, each with device `D1` (`Yggdrasil/E1`, `Yggdrasil/E2`, and `Yggdrasil2/E1` with the same edge ID in another group), each publish `NBIRTH` + `DBIRTH`(`D1`) with different values | On `$sparkplug/certificates/#`: 6 certificates on 6 distinct topics, each keeping its own edge's values (`Temp` `20.5`, `30.5`, `40.5`) |
+| M2 | `Yggdrasil/E1` publishes graceful `NDEATH` and disconnects | The same 6 certificates |
+| M3 | `Yggdrasil/E2` loses its connection and the broker publishes its Will `NDEATH` | The same 6 certificates |
+| M4 | `Yggdrasil/E2` opens a new session (`bdSeq=1`) and publishes `NBIRTH` (definition `y2-v2`) without `DBIRTH` | Only the `Yggdrasil/E2` `NBIRTH` certificate changed; the other five, including the old `Yggdrasil/E2` `DBIRTH`, were unchanged |
+| M5 | No new edge action (wildcard filter check) | `$sparkplug/certificates/spBv1.0/Yggdrasil/NBIRTH/+` received 2 (both `Yggdrasil` `NBIRTH`s); `$sparkplug/certificates/spBv1.0/+/DBIRTH/E1/+` received 2 (the `E1` `DBIRTH` from each group) |
+| M6 | 50 edges in group `Scale` each publish `NBIRTH`, then graceful `NDEATH` and disconnect | On `$sparkplug/certificates/spBv1.0/Scale/#`: 50 certificates on 50 distinct topics, the last `25 ms` after subscribing. A second run with `-Dedges=500` received 500 of 500, the last `154 ms` after subscribing (single local Docker broker; not a performance claim) |
+
+1. Certificates are stored per group, edge, and device topic, so the same edge ID in another group or the same device ID under another edge do not overwrite each other.
+2. One edge's `NDEATH`, Will, or rebirth does not change other edges' certificates.
+3. The leftover `DBIRTH` certificate after M4 (publishing `NBIRTH` without `DBIRTH`) matches §3.1 finding 3 and applies per edge.
+
+Run command: With the aware broker started as in §3.1, run `mvn -q exec:java -Dexec.mainClass=yggdrasil.sparkplug.AwareMultiEdgeExperiment` (edge count: `-Dedges=<n>`, default `50`; broker address: `-Dbroker=tcp://host:port`).
+
+### Follow-up: short certificate expiry (2026-12-14)
+
+`AwareCertExpiryExperiment` (`src/main/java/yggdrasil/sparkplug/AwareCertExpiryExperiment.java`) measured certificate expiry after changing `sparkplug.systopic.msgExpiry=10` (shipped default `4294967296`) in the extension's `conf/config.properties`. One edge (`Yggdrasil/ExpiryEdge`) stays connected throughout with no `NDEATH`. Each late subscriber is a new clean-session MQTT 3.1.1 client that subscribes to that edge's certificate topics and records messages for `1 s`.
+
+| Step | Edge action | What the late subscriber received |
+| --- | --- | --- |
+| X1 | Publishes `NBIRTH` + `DBIRTH`(`D1`) and stays connected (late subscriber connects every `2 s`) | At `2.3`, `4.3`, `6.3`, and `8.3 s` after the birth: both certificates; at `10.3`, `12.3`, `14.3`, and `16.3 s`: none, while the edge was still connected |
+| X2 | At about `18 s`, publishes `NDATA` and `DDATA` without rebirth | None |
+| X3 | Publishes `NBIRTH` + `DBIRTH` again (same `bdSeq=0`) | A late subscriber `1.4 s` later received both certificates |
+
+1. Certificate expiry counts from the birth, not from the edge's last message. Data messages (`NDATA`, `DDATA`) do not renew it, so a connected but quiet edge loses its certificates after `msgExpiry` seconds; only a new birth restores them.
+2. With a short `msgExpiry`, a late subscriber or a restarted JSON bridge cannot recover the state of an edge whose birth is older than `msgExpiry`. The expiry must be longer than the longest expected interval between births, or left at the default.
+3. With `10 s` configured, the certificates disappeared between `8.3 s` and `10.3 s` after the birth; the exact moment was not measured.
+
+Run command: Copy the extension's `conf/config.properties` with `sparkplug.systopic.msgExpiry=10`, start the aware broker with it, and run `mvn -q exec:java -Dexec.mainClass=yggdrasil.sparkplug.AwareCertExpiryExperiment` (`-Dwindow=<s>` sets how long X1 polls, default `16`).
+
 ## Decision
 
 In a multi-consumer UNS, **guarantee "current state on connect" via a Sparkplug-Aware broker.** Do not assume plain Sparkplug provides it.
@@ -56,10 +91,10 @@ In a multi-consumer UNS, **guarantee "current state on connect" via a Sparkplug-
 - **The broker becomes a governed component:** "is it aware?" is a requirement. Options: HiveMQ aware extension / HiveMQ Enterprise. (Default Mosquitto etc. are non-aware → unsuitable.) Vendor/configuration governance item.
 - **`$sparkplug/certificates/#` is a parallel read-only namespace** consumers must know about → codified in the namespace standard.
 - **Security:** read ACL governance for the certificates topics.
-- **Limits (follow-up work):** The 2026-06-03 measurement covered `NBIRTH` only. The 2026-12-13 follow-up (`AwareCertLifecycleExperiment`) added `DBIRTH`, clean and Will `NDEATH`, `bdSeq` reuse, and cross-session certificate consistency. Many edges, a short `sparkplug.systopic.msgExpiry` actually expiring, and behavior with a real Muninn edge remain unmeasured.
+- **Limits (follow-up work):** The 2026-06-03 measurement covered `NBIRTH` only. The 2026-12-13 follow-up (`AwareCertLifecycleExperiment`) added `DBIRTH`, graceful and Will `NDEATH`, `bdSeq` reuse, and cross-session certificate consistency, and the 2026-12-14 follow-ups added many edges up to 500 (`AwareMultiEdgeExperiment`) and a short `sparkplug.systopic.msgExpiry` (`AwareCertExpiryExperiment`). Behavior with a real Muninn edge, broker restart or cluster, and large edge counts under load remain unmeasured.
 
 ## Links
 
-- Code: [`src/main/java/yggdrasil/sparkplug/LateJoinerExperiment.java`](../../src/main/java/yggdrasil/sparkplug/LateJoinerExperiment.java), [`src/main/java/yggdrasil/sparkplug/AwareCertLifecycleExperiment.java`](../../src/main/java/yggdrasil/sparkplug/AwareCertLifecycleExperiment.java)
+- Code: [`src/main/java/yggdrasil/sparkplug/LateJoinerExperiment.java`](../../src/main/java/yggdrasil/sparkplug/LateJoinerExperiment.java), [`src/main/java/yggdrasil/sparkplug/AwareCertLifecycleExperiment.java`](../../src/main/java/yggdrasil/sparkplug/AwareCertLifecycleExperiment.java), [`src/main/java/yggdrasil/sparkplug/AwareMultiEdgeExperiment.java`](../../src/main/java/yggdrasil/sparkplug/AwareMultiEdgeExperiment.java), [`src/main/java/yggdrasil/sparkplug/AwareCertExpiryExperiment.java`](../../src/main/java/yggdrasil/sparkplug/AwareCertExpiryExperiment.java)
 - Extension: https://github.com/hivemq/hivemq-sparkplug-aware-extension
 - Related: ADR-0001 (multi-consumer role split)

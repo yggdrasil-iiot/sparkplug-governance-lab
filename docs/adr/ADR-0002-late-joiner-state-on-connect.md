@@ -43,6 +43,41 @@ UNS 환경에서는 다양한 엔터프라이즈 시스템(MES, 히스토리안,
 
 실행 명령: Aware 브로커(`docker compose -f docker-compose.yml -f docker-compose.aware.yml up -d --force-recreate`)를 기동한 상태에서 `mvn -q exec:java -Dexec.mainClass=yggdrasil.sparkplug.AwareCertLifecycleExperiment`를 실행합니다(브로커 주소 변경: `-Dbroker=tcp://host:port`, 기본값 `tcp://localhost:1883`).
 
+### 3.2 후속 실측: 다수 엣지 (2026-12-14)
+
+`AwareMultiEdgeExperiment`(`src/main/java/yggdrasil/sparkplug/AwareMultiEdgeExperiment.java`)로 HiveMQ CE 2026.5와 `hivemq-sparkplug-aware-extension` 4.33.4(기본 설정) 환경에서 브로커를 새로 띄워(`--force-recreate`) 다수 edge의 인증서 격리와 수집 동작을 실측했습니다. 모든 birth는 QoS 1로 발행하며, 각 단계가 끝난 뒤 clean-session으로 새로 접속한 구독자가 표에 적힌 필터를 구독하고 `2.5 s` 동안 수신한 메시지를 기록했습니다.
+
+| 단계 | edge 동작 | 늦은 구독자가 받은 것 |
+| --- | --- | --- |
+| M1 | 각자 디바이스 `D1`을 가진 edge 3대(`Yggdrasil/E1`, `Yggdrasil/E2`, 다른 그룹의 동일 edge ID `Yggdrasil2/E1`)가 서로 다른 값으로 `NBIRTH` + `DBIRTH`(`D1`) 발행 | `$sparkplug/certificates/#` 구독 시 서로 다른 토픽 6개에서 인증서 6건 수신, 각 edge 고유 값 유지(`Temp` `20.5`, `30.5`, `40.5`) |
+| M2 | `Yggdrasil/E1`이 정상 `NDEATH` 발행 후 연결 종료 | 같은 인증서 6건 |
+| M3 | `Yggdrasil/E2`의 연결이 끊어져 브로커가 Will `NDEATH` 발행 | 같은 인증서 6건 |
+| M4 | `Yggdrasil/E2`가 새 세션(`bdSeq=1`)에서 `DBIRTH` 없이 `NBIRTH`(정의 `y2-v2`)만 발행 | `Yggdrasil/E2`의 `NBIRTH` 인증서만 갱신, 기존 `Yggdrasil/E2` `DBIRTH`를 포함한 나머지 5건은 변경 없음 |
+| M5 | 추가 edge 동작 없음(와일드카드 필터 검증) | `$sparkplug/certificates/spBv1.0/Yggdrasil/NBIRTH/+`에서 2건(`Yggdrasil` `NBIRTH` 2건), `$sparkplug/certificates/spBv1.0/+/DBIRTH/E1/+`에서 2건(두 그룹의 `E1` `DBIRTH` 각 1건) 수신 |
+| M6 | `Scale` 그룹 edge 50대가 각각 `NBIRTH` 발행 뒤 정상 `NDEATH` 후 연결 종료 | `$sparkplug/certificates/spBv1.0/Scale/#`에서 서로 다른 토픽 50개, 인증서 50건 수신(마지막 메시지는 구독 후 `25 ms`). `-Dedges=500` 재실행에서는 500건 중 500건 수신(마지막 메시지는 구독 후 `154 ms`, 단일 로컬 Docker 브로커 기준이며 성능 주장은 아님) |
+
+1. 인증서는 그룹, edge, 디바이스별 토픽에 따로 저장됩니다. 다른 그룹의 같은 edge ID나 다른 edge 아래의 같은 디바이스 ID가 서로 덮어쓰지 않습니다.
+2. 한 edge의 `NDEATH`, Will 발행, rebirth는 다른 edge의 인증서를 바꾸지 않습니다.
+3. M4에서 `DBIRTH` 없이 `NBIRTH`만 다시 발행했을 때 이전 `DBIRTH` 인증서가 그대로 남는 동작은 §3.1 결과 3과 같으며, edge 단위로만 일어납니다.
+
+실행 명령: §3.1과 같이 Aware 브로커를 기동한 상태에서 `mvn -q exec:java -Dexec.mainClass=yggdrasil.sparkplug.AwareMultiEdgeExperiment`를 실행합니다(edge 수 변경: `-Dedges=<n>`, 기본값 `50`; 브로커 주소 변경: `-Dbroker=tcp://host:port`).
+
+### 3.3 후속 실측: 짧은 인증서 만료 시간 (2026-12-14)
+
+`AwareCertExpiryExperiment`(`src/main/java/yggdrasil/sparkplug/AwareCertExpiryExperiment.java`)로 확장의 `conf/config.properties`에서 `sparkplug.systopic.msgExpiry=10`(배포 기본값 `4294967296`)으로 줄였을 때 인증서 만료 동작을 실측했습니다. edge 1대(`Yggdrasil/ExpiryEdge`)가 전 구간 동안 `NDEATH` 없이 연결을 유지합니다. 각 늦은 구독자는 clean-session MQTT 3.1.1 클라이언트로 새로 접속해 이 edge의 인증서 토픽을 구독하고 `1 s` 동안 수신한 메시지를 기록했습니다.
+
+| 단계 | edge 동작 | 늦은 구독자가 받은 것 |
+| --- | --- | --- |
+| X1 | `NBIRTH` + `DBIRTH`(`D1`) 발행 후 연결 유지(구독자를 `2 s` 간격으로 반복 접속) | birth 후 `2.3`, `4.3`, `6.3`, `8.3 s`에는 인증서 2건 모두 수신; `10.3`, `12.3`, `14.3`, `16.3 s`에는 edge가 연결된 상태였으나 0건 수신 |
+| X2 | 약 `18 s` 시점에 rebirth 없이 `NDATA`와 `DDATA` 발행 | 0건 수신 |
+| X3 | 같은 `bdSeq=0`으로 `NBIRTH` + `DBIRTH` 재발행 | `1.4 s` 뒤 접속한 구독자가 인증서 2건 모두 수신 |
+
+1. 인증서 만료 시간은 edge의 마지막 메시지가 아니라 birth 시점부터 계산됩니다. 데이터 메시지(`NDATA`, `DDATA`)는 만료를 연장하지 않으며, 연결은 유지하지만 새 birth 없이 조용한 edge도 `msgExpiry`초가 지나면 인증서를 잃고 새 birth를 발행해야만 인증서가 다시 생깁니다.
+2. 따라서 `msgExpiry`가 짧으면 마지막 birth 이후 `msgExpiry`초가 지난 edge의 상태를 늦은 구독자나 재기동된 JSON 브리지가 복원할 수 없습니다. 만료 시간은 예상되는 최대 birth 간격보다 길게 잡거나 기본값을 그대로 두어야 합니다.
+3. 설정값 `10 s` 기준으로 인증서가 사라진 시점은 birth 후 `8.3 s`와 `10.3 s` 사이였으며, 정확한 만료 시각은 측정하지 않았습니다.
+
+실행 명령: 확장의 `conf/config.properties` 사본에서 `sparkplug.systopic.msgExpiry=10`으로 설정해 Aware 브로커를 기동한 뒤 `mvn -q exec:java -Dexec.mainClass=yggdrasil.sparkplug.AwareCertExpiryExperiment`를 실행합니다(X1 확인 구간 변경: `-Dwindow=<s>`, 기본값 `16`).
+
 ## 4. 아키텍처 결정 (Decision)
 - **Sparkplug-Aware 브로커 확장 채택**: 다중 소비자 환경에서 접속 시점 상태 복원(State-on-Connect)은 브로커 측의 Sparkplug-Aware 확장을 통해 보장합니다.
 - **상태 조회 전용 토픽 운용**: 초기 상태 복원이 필요한 소비자는 읽기 전용 토픽인 `$sparkplug/certificates/#`를 구독하여 상태 증명(Certificate)을 취득합니다.
@@ -52,9 +87,9 @@ UNS 환경에서는 다양한 엔터프라이즈 시스템(MES, 히스토리안,
 - **브로커 사양 거버넌스**: MQTT 브로커 선정 시 Sparkplug-Aware 확장 지원 여부가 필수 거버넌스 평가 항목으로 지정됩니다.
 - **병행 읽기 전용 네임스페이스 수립**: `$sparkplug/certificates/#` 경로를 공식 네임스페이스 표준(`namespace-standard.md` §8)에 명시하고 관리합니다.
 - **접근 통제(ACL) 반영**: 상태 증명 토픽에 대한 읽기 권한을 인가 정책에 포함하여 인가되지 않은 엔터티의 토폴로지 열람을 제한합니다.
-- **한계와 후속 실측**: 2026-06-03 초기 실측에서는 `NBIRTH`만 검증했습니다. 2026-12-13 후속 실측(`AwareCertLifecycleExperiment`)에서 `DBIRTH`, 정상/Will `NDEATH`, `bdSeq` 재사용, 세션 간 인증서 일관성(새 `NBIRTH` 이후 이전 `DBIRTH` 잔존)을 추가로 확인했습니다. 다수 edge 환경, 짧은 `sparkplug.systopic.msgExpiry`의 실제 만료 동작, 실제 Muninn edge 환경의 동작은 아직 실측하지 않았습니다.
+- **한계와 후속 실측**: 2026-06-03 실측은 `NBIRTH`만 다루었습니다. 2026-12-13 후속 실측(`AwareCertLifecycleExperiment`)에서 `DBIRTH`, 정상 및 Will `NDEATH`, `bdSeq` 재사용, 세션 간 인증서 일관성을 추가했고, 2026-12-14 후속 실측에서 최대 500대까지의 다수 edge(`AwareMultiEdgeExperiment`)와 짧은 `sparkplug.systopic.msgExpiry`(`AwareCertExpiryExperiment`)를 추가했습니다. 실제 Muninn edge 연동, 브로커 재기동 및 클러스터 환경, 부하가 걸린 대규모 edge 환경은 아직 실측하지 않았습니다.
 
 ## 6. 관련 자산 및 링크
-- 소스 코드: `src/main/java/yggdrasil/sparkplug/LateJoinerExperiment.java`, `src/main/java/yggdrasil/sparkplug/AwareCertLifecycleExperiment.java`
+- 소스 코드: `src/main/java/yggdrasil/sparkplug/LateJoinerExperiment.java`, `src/main/java/yggdrasil/sparkplug/AwareCertLifecycleExperiment.java`, `src/main/java/yggdrasil/sparkplug/AwareMultiEdgeExperiment.java`, `src/main/java/yggdrasil/sparkplug/AwareCertExpiryExperiment.java`
 - 연계 ADR: ADR-0001 (Store-and-Forward 및 다중 소비자 아키텍처)
 - 외부 참조: [HiveMQ Sparkplug Aware Extension](https://github.com/hivemq/hivemq-sparkplug-aware-extension)
