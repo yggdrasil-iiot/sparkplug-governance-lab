@@ -26,10 +26,10 @@
 |-----------|------------------------------|-------------|-----------|
 | [`svg/system-architecture.svg`](svg/system-architecture.svg) | **전체 시스템 거버넌스 아키텍처**<br>Bifrost 정본 권위 평면, HiveMQ 브로커, Heimdall 엣지 인가 엔진(Deny-by-Default), OPC UA 현장 설비, UNS/Muninn 피드백 루프 통합 표현 | 수작업 제작 SVG | 메인 `README.md` §3 |
 | [`svg/system-architecture.ko.svg`](svg/system-architecture.ko.svg) | **시스템 거버넌스 아키텍처 (한국어 변형본)**<br>기술 문서 / 발표 자료 전용 한국어 뷰 | 수작업 제작 SVG | 기술 문서 / 발표 자료 |
-| [`svg/governance-lifecycle.svg`](svg/governance-lifecycle.svg) | **핵심 거버넌스 닫힌 루프 (The Closed Loop)**<br>사전 배포 게이트(`SchemaGate`)와 런타임 관측(`DriftMonitor`)의 상호 피드백 루프 | 수작업 제작 SVG | 메인 `README.md` §2 |
-| [`svg/seq-schema-data-separation.svg`](svg/seq-schema-data-separation.svg) | **Sparkplug 4.0 스키마-데이터 분리 시퀀스**<br>영속 DEFINITION 1회 등록 및 경량 `schemaRef` 텔레메트리 스트리밍 절차 | 수작업 제작 SVG | `docs/adr/ADR-0008` |
-| [`svg/seq-ncmd-authorization.svg`](svg/seq-ncmd-authorization.svg) | **NCMD 제어 명령 2계층 심층 인가 시퀀스**<br>브로커 토픽 ACL(도달성)과 엣지 페이로드 인가(명령/값)의 심층 방어 구조 | 수작업 제작 SVG | `docs/adr/ADR-0011` |
-| [`svg/ot-it-dataflow.svg`](svg/ot-it-dataflow.svg) | **OT→IT 엔터프라이즈 데이터 파이프라인**<br>OPC UA 계층 모델 탐색 → 타입 사상 및 손실 원장 → Kafka 로그 압축 연계 | 수작업 제작 SVG | 메인 `README.md` §4 |
+| [`svg/governance-lifecycle.svg`](svg/governance-lifecycle.svg) | **핵심 거버넌스 닫힌 루프 (The Closed Loop)**<br>사전 배포 게이트(`SchemaGate`)와 런타임 관측(`DriftMonitor`)의 상호 피드백 루프 | 수작업 제작 SVG | 문서에 실리지 않음 (`README.md` §2는 인라인 mermaid 다이어그램 사용) |
+| [`svg/seq-schema-data-separation.svg`](svg/seq-schema-data-separation.svg) | **Sparkplug 4.0 스키마-데이터 분리 시퀀스**<br>영속 DEFINITION 1회 등록 및 경량 `schemaRef` 텔레메트리 스트리밍 절차 | 수작업 제작 SVG | 문서에 실리지 않음 (`docs/adr/ADR-0008`은 인라인 mermaid 다이어그램 사용) |
+| [`svg/seq-ncmd-authorization.svg`](svg/seq-ncmd-authorization.svg) | **NCMD 제어 명령 2계층 심층 인가 시퀀스**<br>브로커 토픽 ACL(도달성)과 엣지 페이로드 인가(명령/값)의 심층 방어 구조 | 수작업 제작 SVG | 문서에 실리지 않음 (`docs/adr/ADR-0011`은 인라인 mermaid 다이어그램 사용) |
+| [`svg/ot-it-dataflow.svg`](svg/ot-it-dataflow.svg) | **OT→IT 엔터프라이즈 데이터 파이프라인**<br>OPC UA 계층 모델 탐색 → 타입 사상 및 손실 원장 → Kafka 로그 압축 연계 | 수작업 제작 SVG | 문서에 실리지 않음 (`README.md` §4는 인라인 mermaid 다이어그램 사용) |
 | [`svg/loss-ledger.svg`](svg/loss-ledger.svg) | **변환 손실 원장(Loss Ledger) 통계 차트**<br>타입 사상 시 발생하는 손실 항목 정량화 및 사이드 채널 보존 통계 | 수작업 제작 SVG | 기술 문서 / 발표 자료 |
 | [`svg/nbirth-size.svg`](svg/nbirth-size.svg) | **NBIRTH 페이로드 크기 비교 차트**<br>인라인 전송(328 B) 대비 스키마 분리 전송(162 B)의 50% 절감 실측치 | 수작업 제작 SVG | 기술 문서 / 발표 자료 |
 

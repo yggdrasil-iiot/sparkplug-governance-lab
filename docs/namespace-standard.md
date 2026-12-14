@@ -83,6 +83,7 @@ UNS 데이터를 상위 엔터프라이즈 분석 및 카프카 스트림으로 
 ## 7. 제어 명령 인가 및 보안 거버넌스 (ADR-0011)
 - 토픽 ACL: 발행 및 구독 권한을 `group` 및 `edge` 단위로 최소 할당합니다.
 - **NCMD/DCMD(OT 제어 명령) 인가**: 장비 물리 제어 경로이므로 엄격한 보안 감사가 요구됩니다.
+- `$sparkplug/certificates/#`(ADR-0002)와 `uns/#`(ADR-0004)의 읽기 권한도 ACL 대상입니다.
 - **계층형 인가 아키텍처 (Defense-in-Depth)**:
   - NCMD 토픽(`spBv1.0/{group}/NCMD/{edge}`)은 명령 식별자를 포함하지 않으므로, 브로커 토픽 ACL은 **노드 레벨 네트워크 도달성**만을 제어합니다.
   - 명령 식별자 및 파라미터 수치 범위의 세부 인가는 페이로드를 직접 검사하는 엣지 레벨에서 **기본 거부(Deny-by-Default / Fail-Closed)** 원칙으로 집행합니다. 현재 명령 강제는 Bifrost (https://github.com/yggdrasil-iiot/bifrost)에서 담당하며, 과거 `CommandAuthorizer` 구현은 `legacy/pre-bifrost/`에 있습니다.
