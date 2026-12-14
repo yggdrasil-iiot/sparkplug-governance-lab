@@ -46,7 +46,7 @@ Run command: start the aware broker (`docker compose -f docker-compose.yml -f do
 
 ### Follow-up: many edges (2026-12-14)
 
-`AwareMultiEdgeExperiment` (`src/main/java/yggdrasil/sparkplug/AwareMultiEdgeExperiment.java`) measured certificate isolation and collection across multiple edges on a fresh broker (`--force-recreate`) running HiveMQ CE 2026.5 and `hivemq-sparkplug-aware-extension` 4.33.4 with its default configuration. All births are published with QoS 1; after each step, a new clean-session subscriber subscribes to the filter shown and records messages for `2.5 s`.
+`AwareMultiEdgeExperiment` (`src/main/java/yggdrasil/sparkplug/AwareMultiEdgeExperiment.java`) measured certificate isolation and collection across multiple edges after recreating the broker container (`--force-recreate`; the data volume and earlier retained messages carried over, see §3.4) on HiveMQ CE 2026.5 and `hivemq-sparkplug-aware-extension` 4.33.4 with its default configuration. All births are published with QoS 1; after each step, a new clean-session subscriber subscribes to the filter shown and records messages for `2.5 s`.
 
 | Step | Edge action | What the late subscriber received |
 | --- | --- | --- |
@@ -79,6 +79,25 @@ Run command: With the aware broker started as in §3.1, run `mvn -q exec:java -D
 
 Run command: Copy the extension's `conf/config.properties` with `sparkplug.systopic.msgExpiry=10`, start the aware broker with it, and run `mvn -q exec:java -Dexec.mainClass=yggdrasil.sparkplug.AwareCertExpiryExperiment` (`-Dwindow=<s>` sets how long X1 polls, default `16`).
 
+### Follow-up: broker restart (2026-12-14)
+
+`AwareCertRestartExperiment` (`src/main/java/yggdrasil/sparkplug/AwareCertRestartExperiment.java`) measured whether certificates survive a broker restart on HiveMQ CE 2026.5 and `hivemq-sparkplug-aware-extension` 4.33.4 with its default configuration. The class has two modes so the broker can be restarted between them: `seed <definition>` connects an edge `Yggdrasil/RestartEdge`, publishes NBIRTH and DBIRTH(D1) with QoS 1, and drops the connection without NDEATH or DISCONNECT; `check <label>` starts a new clean-session subscriber and records that edge's certificates for 2.5 s. Because the `hivemq/hivemq-ce` image declares `/opt/hivemq/data` as a volume and the lab compose file mounts no named volume there, Docker attaches an anonymous volume to the container.
+
+| Step | Broker action | What the late subscriber received |
+| --- | --- | --- |
+| R0 | No restart (`seed v1`) | Both certificates (definition `v1`) |
+| R1 | `docker restart` (SIGTERM, then start), same container and data volume | Both certificates (`v1`). On the first run, the subscriber's count at the end of the 2.5 s window was 1 while both certificates were printed; across three repeated restarts (definition `v5`), both arrived within the window each time |
+| R2 | New `seed v2`, then `docker kill` (SIGKILL) and `docker start`, same container and data volume | Both certificates (`v2`) |
+| R3 | New `seed v3`, then `docker compose up -d --force-recreate hivemq-ce` (new container, same anonymous data volume carried over) | Both certificates (`v3`) |
+| R4 | New `seed v4`, then `docker compose rm -sf hivemq-ce` and `docker compose up -d hivemq-ce` (new container with a new anonymous data volume) | No certificates |
+
+1. Certificates are stored as retained messages in the broker's data directory (`/opt/hivemq/data`), so they survive a restart, a kill (`SIGKILL`) followed by start, and a container recreate that keeps the data volume (`--force-recreate`). They are lost when the data volume is replaced (removing the container, `docker compose down`, or moving to a new host). A production broker that must keep certificates needs a persistent data volume.
+2. After such a loss, the JSON bridge cannot recover edges from certificates until each edge publishes a new birth; in the meantime, its recovery alarm (contract §10.5) reports overdue.
+3. An edge reconnecting after a broker restart normally publishes a new NBIRTH anyway; this experiment drops the edge on purpose to observe what the broker kept on its own.
+4. Because `--force-recreate` keeps the data volume, the experiments in §3.1–§3.3 that started with `--force-recreate` did not start from an empty retained store. Each used its own edge names and topic filters, and the counts reported there are what the subscribers received.
+
+Run command: start the aware broker as in §3.1, run `mvn -q exec:java -Dexec.mainClass=yggdrasil.sparkplug.AwareCertRestartExperiment -Dexec.args="seed v1"`, restart the broker in one of the ways above (`docker restart sparkplug-hivemq-ce`, etc.), and run it again with `-Dexec.args="check R1"`.
+
 ## Decision
 
 In a multi-consumer UNS, **guarantee "current state on connect" via a Sparkplug-Aware broker.** Do not assume plain Sparkplug provides it.
@@ -91,10 +110,10 @@ In a multi-consumer UNS, **guarantee "current state on connect" via a Sparkplug-
 - **The broker becomes a governed component:** "is it aware?" is a requirement. Options: HiveMQ aware extension / HiveMQ Enterprise. (Default Mosquitto etc. are non-aware → unsuitable.) Vendor/configuration governance item.
 - **`$sparkplug/certificates/#` is a parallel read-only namespace** consumers must know about → codified in the namespace standard.
 - **Security:** read ACL governance for the certificates topics.
-- **Limits (follow-up work):** The 2026-06-03 measurement covered `NBIRTH` only. The 2026-12-13 follow-up (`AwareCertLifecycleExperiment`) added `DBIRTH`, graceful and Will `NDEATH`, `bdSeq` reuse, and cross-session certificate consistency, and the 2026-12-14 follow-ups added many edges up to 500 (`AwareMultiEdgeExperiment`) and a short `sparkplug.systopic.msgExpiry` (`AwareCertExpiryExperiment`). Behavior with a real Muninn edge, broker restart or cluster, and large edge counts under load remain unmeasured.
+- **Limits (follow-up work):** The 2026-06-03 measurement covered `NBIRTH` only. The 2026-12-13 follow-up (`AwareCertLifecycleExperiment`) added `DBIRTH`, graceful and Will `NDEATH`, `bdSeq` reuse, and cross-session certificate consistency, and the 2026-12-14 follow-ups added many edges up to 500 (`AwareMultiEdgeExperiment`) and a short `sparkplug.systopic.msgExpiry` (`AwareCertExpiryExperiment`). Broker restart is now measured in §3.4 (`AwareCertRestartExperiment`); a real Muninn edge, a cluster, and large edge counts under load remain unmeasured.
 
 ## Links
 
-- Code: [`src/main/java/yggdrasil/sparkplug/LateJoinerExperiment.java`](../../src/main/java/yggdrasil/sparkplug/LateJoinerExperiment.java), [`src/main/java/yggdrasil/sparkplug/AwareCertLifecycleExperiment.java`](../../src/main/java/yggdrasil/sparkplug/AwareCertLifecycleExperiment.java), [`src/main/java/yggdrasil/sparkplug/AwareMultiEdgeExperiment.java`](../../src/main/java/yggdrasil/sparkplug/AwareMultiEdgeExperiment.java), [`src/main/java/yggdrasil/sparkplug/AwareCertExpiryExperiment.java`](../../src/main/java/yggdrasil/sparkplug/AwareCertExpiryExperiment.java)
+- Code: [`src/main/java/yggdrasil/sparkplug/LateJoinerExperiment.java`](../../src/main/java/yggdrasil/sparkplug/LateJoinerExperiment.java), [`src/main/java/yggdrasil/sparkplug/AwareCertLifecycleExperiment.java`](../../src/main/java/yggdrasil/sparkplug/AwareCertLifecycleExperiment.java), [`src/main/java/yggdrasil/sparkplug/AwareMultiEdgeExperiment.java`](../../src/main/java/yggdrasil/sparkplug/AwareMultiEdgeExperiment.java), [`src/main/java/yggdrasil/sparkplug/AwareCertExpiryExperiment.java`](../../src/main/java/yggdrasil/sparkplug/AwareCertExpiryExperiment.java), [`src/main/java/yggdrasil/sparkplug/AwareCertRestartExperiment.java`](../../src/main/java/yggdrasil/sparkplug/AwareCertRestartExperiment.java)
 - Extension: https://github.com/hivemq/hivemq-sparkplug-aware-extension
 - Related: ADR-0001 (multi-consumer role split)
