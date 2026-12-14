@@ -64,7 +64,7 @@ When the UNS crosses into IT analytics (Kafka), the same ISA-95 mapping extends 
 ## 6. Alias assignment policy
 
 - Aliases are **per-edge integers, valid after NBIRTH**. The NodeId/metric-name ↔ alias mapping is kept **stable and unique** per edge in the registry (identical across restarts/rebirths).
-- Protecting consumers that missed an NBIRTH: re-acquire the mapping via aware-certs (ADR-0002) or a rebirth.
+- Protecting consumers that missed an NBIRTH: re-acquire the mapping via the aware broker's state certificates (ADR-0002), or have it guaranteed through the bridge.
 
 ## 7. Access control / command governance
 
@@ -86,7 +86,7 @@ When the UNS crosses into IT analytics (Kafka), the same ISA-95 mapping extends 
 - **DriftMonitor = a passive observer of `spBv1.0/#` (detect-only).** Compares NBIRTH UDT definitions (`_types_/<ref>`, extracted via `TemplateAdapter`) against the `DefinitionStore.latest(ref)` source of truth to detect schema drift: `UNREGISTERED` / `VERSION_DRIFT` plus three member kinds (`UNKNOWN_MEMBER` / `MISSING_MEMBER` / `TYPE_DRIFT`). Raw deviations (not CompatMode semantics).
 - **Staleness.** Tracks each node's last-observed time (injected clock) → silence beyond a threshold yields `STALE`. NDEATH excludes a node; rebirth clears death.
 - **Governance health snapshot.** Aggregates total nodes, conformant nodes, conformance rate, drift counts per kind, stale count (append-only audit).
-- **Detect-only — OT data is never dropped** (no republish/drop/DLQ — the principle that OT is observed, not blocked, at runtime). ADR-0009 (§2.1) is the data-plane DLQ gate; ADR-0012 is the observability layer — separate roles.
+- **Detect-only — OT data is never dropped** (no republish/drop/DLQ — the principle that OT is observed, not blocked, at runtime). ADR-0009 (Decision) is the data-plane DLQ gate; ADR-0012 is the observability layer — separate roles.
 - Limits: node-level / NDATA value drift out of scope / single-process PoC / reuses the ADR-0007 registry. Code `src/.../drift/`, demo `DriftMonitorDemo`.
 
 ## Appendix — evidence

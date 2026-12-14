@@ -201,8 +201,8 @@ mvn -q compile exec:java -Dexec.mainClass=yggdrasil.sparkplug.legacy.SchemaGateD
 ## 7. 엔지니어링 표준 문서 체계 (Documentation Suite)
 
 - [`docs/glossary.md`](docs/glossary.md) — **표준 기술 용어 사전**: 도메인 개념, 데이터 계약, 상태 머신, 통신 프로토콜, 거버넌스 원칙 정의 (단일 진실 원천)
-- [`docs/adr/`](docs/adr/README.md) — **아키텍처 결정 레코드 (ADR)**: 핵심 설계 결정 11편의 맥락, 결정 사항, 결과 분석 (한국어 정본 및 2026-06~07 기준 영문본 제공, 현재 영문본은 최신 한국어 정본과 동기화되지 않음)
-- [`docs/namespace-standard.md`](docs/namespace-standard.md) — **UNS 네임스페이스 거버넌스 표준 사양서 v0.1**: ISA-95 매핑, 식별자 유일성, 데이터 계약, UDT 버전 관리, 제어 명령 인가 규격 ([2026-06 기준 영문본](docs/namespace-standard.en.md))
+- [`docs/adr/`](docs/adr/README.md) — **아키텍처 결정 레코드 (ADR)**: 핵심 설계 결정 11편의 맥락, 결정 사항, 결과 분석 (한국어 정본과 영문본 제공. 영문본 중 ADR-0002·0004·0009는 2026-12 개정까지 반영했고, 나머지 영문본은 한국어 정본과 다를 수 있으므로 한국어 정본을 기준으로 함)
+- [`docs/namespace-standard.md`](docs/namespace-standard.md) — **UNS 네임스페이스 거버넌스 표준 사양서 v0.1**: ISA-95 매핑, 식별자 유일성, 데이터 계약, UDT 버전 관리, 제어 명령 인가 규격 ([영문본](docs/namespace-standard.en.md), 2026-12 개정 반영)
 - [`docs/uns-json-bridge-contract.md`](docs/uns-json-bridge-contract.md) — **UNS JSON 출력 브리지 계약 (초안 v1, 2026-12-13)**: `uns/v1` 토픽 구조, `LIVE`/`STALE` 상태와 `staleReason`, `generation`과 `seq` 순서 처리, `governed`/`generic` 프로필, 재시작 복구, 사라진 메트릭 정리 규칙 정의 ([영문판](docs/uns-json-bridge-contract.en.md), [Muninn E2E 재현 절차](docs/reproduce/json-bridge-muninn.md))
 - [`docs/diagrams/`](docs/diagrams/README.md) — **다이어그램 자산 및 시각 거버넌스 사양서**: GitHub 다크 모드 가독성을 보장하는 불투명 카드 캔버스 설계 원칙 및 자산 현황
 - [Historical design records](docs/design/README.md) — **설계 기록**
