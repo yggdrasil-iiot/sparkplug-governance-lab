@@ -1,6 +1,7 @@
 package yggdrasil.sparkplug.kafka;
 
 import java.util.List;
+import java.util.function.Predicate;
 
 import org.eclipse.paho.client.mqttv3.*;
 import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence;
@@ -28,12 +29,15 @@ public class SparkplugToKafkaBridge implements MqttCallback {
     private final TopicMapper mapper = new TopicMapper();
     private final ContractValidator validator = new ContractValidator();
     private final RecordBuilder builder;
+    // Values routed to the DLQ stay out of last-known, so NDEATH tombstones carry the last value on the main topic.
+    private final Predicate<ResolvedMetric> conforms;
     private final SparkplugBPayloadDecoder dec = new SparkplugBPayloadDecoder();
     private MqttClient sub;
 
     public SparkplugToKafkaBridge(String group, UdtDefinition contract, KafkaUnsSink sink, String dlqTopic) {
         this.group = group; this.contract = contract; this.sink = sink;
         this.builder = new RecordBuilder(mapper, validator, dlqTopic);
+        this.conforms = m -> contract == null || validator.validateMetric(contract, m).ok();
     }
 
     public void connect(String broker) throws Exception {
@@ -67,8 +71,7 @@ public class SparkplugToKafkaBridge implements MqttCallback {
 
         switch (type) {
             case "NBIRTH", "DBIRTH" -> {
-                state.learnBirth(edge, payload);
-                List<ResolvedMetric> birth = List.copyOf(state.lastKnown(edge));
+                List<ResolvedMetric> birth = List.copyOf(state.learnBirth(edge, payload, conforms));
                 if (contract != null) {
                     Conformance c = validator.validateBirth(contract, birth);
                     if (!c.ok()) System.out.println("[BRIDGE] " + type + " contract violation (" + edge + "): " + c.violations());
@@ -81,7 +84,7 @@ public class SparkplugToKafkaBridge implements MqttCallback {
                     System.out.println("[BRIDGE] " + type + " before NBIRTH(" + edge + ") → drop, await rebirth");
                     return;
                 }
-                emitAll(builder.build(addr, contract, state.applyData(edge, payload), seq, ts));
+                emitAll(builder.build(addr, contract, state.applyData(edge, payload, conforms), seq, ts));
             }
             case "NDEATH", "DDEATH" -> {
                 List<ResolvedMetric> stale = state.markDeath(edge);

@@ -1,6 +1,7 @@
 package yggdrasil.sparkplug.kafka;
 
 import java.util.*;
+import java.util.function.Predicate;
 
 import org.eclipse.tahu.message.model.Metric;
 import org.eclipse.tahu.message.model.SparkplugBPayload;
@@ -13,6 +14,9 @@ import yggdrasil.sparkplug.spb40.Quality;
  * Without this store it is impossible to produce correct Kafka records from RBE payloads.
  * last-known-value here is isomorphic to a Kafka log-compacted store:
  * key = metric identity, compacted value = current reading.
+ * The {@code keep} predicate of the birth and data methods decides which resolved values enter last-known:
+ * values the bridge routes to the DLQ are left out, so last-known mirrors the main topic and an NDEATH
+ * tombstone carries the last value that reached it.
  */
 public final class UnsStateStore {
 
@@ -32,8 +36,17 @@ public final class UnsStateStore {
                 || name.startsWith("_types_/") || name.startsWith("Node Control/") || name.equals("bdSeq");
     }
 
-    /** NBIRTH: learn name↔alias+type mappings and seed last-known values. */
-    public void learnBirth(String edge, SparkplugBPayload nbirth) {
+    /** NBIRTH: learn name↔alias+type mappings and seed last-known values; returns the resolved birth metrics. */
+    public List<ResolvedMetric> learnBirth(String edge, SparkplugBPayload nbirth) {
+        return learnBirth(edge, nbirth, m -> true);
+    }
+
+    /**
+     * NBIRTH: learn every name↔alias+type mapping, seed last-known only with values that pass {@code keep},
+     * and return all resolved birth metrics (kept or not).
+     */
+    public List<ResolvedMetric> learnBirth(String edge, SparkplugBPayload nbirth, Predicate<ResolvedMetric> keep) {
+        List<ResolvedMetric> out = new ArrayList<>();
         EdgeState st = edges.computeIfAbsent(edge, k -> new EdgeState());
         // NBIRTH is a full redeclaration of current state; clear and reseed on rebirth
         // so that metrics dropped from the new birth do not linger in last-known.
@@ -43,8 +56,11 @@ public final class UnsStateStore {
             if (reserved(m.getName()) || m.getAlias() == null) continue;
             String type = m.getDataType().toString();
             st.aliasMeta.put(m.getAlias(), new MetricMeta(m.getName(), type));
-            st.lastKnown.put(m.getName(), new ResolvedMetric(m.getName(), type, m.getValue(), Quality.GOOD));
+            ResolvedMetric rm = new ResolvedMetric(m.getName(), type, m.getValue(), Quality.GOOD);
+            if (keep.test(rm)) st.lastKnown.put(m.getName(), rm);
+            out.add(rm);
         }
+        return out;
     }
 
     public boolean awaitingBirth(String edge) {
@@ -54,6 +70,14 @@ public final class UnsStateStore {
 
     /** Resolves alias-only RBE metrics in a data payload; updates and returns the changed metrics. */
     public List<ResolvedMetric> applyData(String edge, SparkplugBPayload ndata) {
+        return applyData(edge, ndata, m -> true);
+    }
+
+    /**
+     * Resolves alias-only RBE metrics in a data payload and returns all of them; only values that pass
+     * {@code keep} replace the last-known value.
+     */
+    public List<ResolvedMetric> applyData(String edge, SparkplugBPayload ndata, Predicate<ResolvedMetric> keep) {
         List<ResolvedMetric> out = new ArrayList<>();
         EdgeState st = edges.get(edge);
         if (st == null || st.aliasMeta.isEmpty()) return out;     // awaitingBirth → drop
@@ -66,7 +90,7 @@ public final class UnsStateStore {
             // the birth type would hide the violation.
             ResolvedMetric rm = new ResolvedMetric(meta.name(), m.getDataType().toString(),
                     m.getValue(), Quality.GOOD);
-            st.lastKnown.put(meta.name(), rm);
+            if (keep.test(rm)) st.lastKnown.put(meta.name(), rm);
             out.add(rm);
         }
         return out;
