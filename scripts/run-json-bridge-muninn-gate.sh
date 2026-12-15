@@ -176,7 +176,9 @@ sed 's/^/[GATE] /' "$LOG/versions.txt"
 
 phase() { echo "[GATE] phase $1: $2"; docker exec "$WATCH_NAME" mosquitto_pub -h host.docker.internal -q 1 -t gate/phase -m "$1"; }
 bridge() { java -cp "$BRIDGE_CP" yggdrasil.sparkplug.JsonBridgeMain "$MQ" "$GROUP" gate-bridge "$(win "$(pwd)/$WORK/$1")" >> "$LOG/bridge.log" 2>&1 & BRIDGE_PID=$!; }
-muninn() { java -cp "$MUNINN_CP" yggdrasil.muninn.MuninnMain feed "$REG" "$REF" "$1" "$EP" "$NS_URI" Line1/Mixer1 "$MQ" "$GROUP" "$EDGE" --session 1000 ${HIER[@]+"${HIER[@]}"} "${@:2}" >> "$LOG/muninn.log" 2>&1 & MUNINN_PID=$!; }
+# The recipe and the hierarchy fed here are unsigned (this gate proves the bridge, not signing), so Muninn is
+# told to allow both by name and the run does not depend on Muninn's default. Needs Muninn ad2029b or later.
+muninn() { java -cp "$MUNINN_CP" yggdrasil.muninn.MuninnMain feed "$REG" "$REF" "$1" "$EP" "$NS_URI" Line1/Mixer1 "$MQ" "$GROUP" "$EDGE" --session 1000 --allow-unsigned-recipe --allow-unsigned-hierarchy ${HIER[@]+"${HIER[@]}"} "${@:2}" >> "$LOG/muninn.log" 2>&1 & MUNINN_PID=$!; }
 status() { OPCUA_URL="$EP" java -cp "$HEIMDALL_CP" yggdrasil.bifrost.heimdall.SimStatusWriter "ns=2;s=Sim/Line1/Mixer1.$1.StatusCode" "$2" >> "$LOG/status.log" 2>&1 || fail "status write $1=$2"; }
 NODE_PATH="${DEVICE:-_node}"
 secret_cleared() { docker logs "$WATCH_NAME" 2>&1 | grep -E "^[^ ]+ r=[01] uns/v1/$GROUP/$EDGE/$NODE_PATH/Secret ?$" >/dev/null; }
