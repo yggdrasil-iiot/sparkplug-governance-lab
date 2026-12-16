@@ -49,6 +49,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
  *       recovering, a device after DDEATH) is still rejected and counted in {@code dataWithoutBirth}; {@code _status}
  *       is republished at most once per {@link #STATUS_INTERVAL_MILLIS}, and {@link #tick()} sends a deferred one;</li>
  *   <li>control and definition metrics, historical values and v1-unsupported types are not published;</li>
+ *   <li>Q-wire v1 explicit missing readings: value {@code null} with {@code missing_reason} next to it;</li>
  *   <li>input profiles from configuration ({@link EdgeProfile}, {@code generic} by default) and digest judgement of
  *       {@code governed_definition} against the allowed set: a {@code governed} edge whose definition is not
  *       VERIFIED has its new values blocked and its earlier values republished STALE ({@code DIGEST_MISMATCH});
@@ -71,6 +72,12 @@ public final class JsonBridgeCore {
     public static final String NODE = "_node";
     public static final String CERTIFICATES = "$sparkplug/certificates/";
     static final String GOVERNED_DEFINITION = "governed_definition";
+    /**
+     * Q-wire v1 (docs/contracts/upstream/q-wire.md, W1 and W2): the String property of an explicit missing reading,
+     * written under the same name next to its null value. A metric that carries it is missing even if it also has a
+     * value, and an unknown reason is still missing; the raw string is kept.
+     */
+    static final String MISSING_REASON = "missing_reason";
     private static final ObjectMapper JSON = new ObjectMapper();
 
     /** Default reorder window: a bridge choice, not taken from the Sparkplug specification. */
@@ -762,6 +769,8 @@ public final class JsonBridgeCore {
             if (!JsonValues.supported(m.getDataType())) continue;
             if (name.contains("+") || name.contains("#")) continue;   // not a valid MQTT topic level
             String topic = valueTopic(edge, device, name);
+            PropertyValue<?> reason = m.getProperties() == null ? null : m.getProperties().getPropertyValue(MISSING_REASON);
+            boolean missing = Boolean.TRUE.equals(m.getIsNull()) || reason != null;   // a reason on a value: fail closed
             if (!quarantined && profiles.getOrDefault(edge, EdgeProfile.DEFAULT).governed()) {
                 String type = m.getDataType().toString();
                 String declaredType = s.declared.getOrDefault(device, Map.of()).get(name);
@@ -770,7 +779,9 @@ public final class JsonBridgeCore {
                     s.countersChanged = true;
                     continue;
                 }
-                if (!validMetadata(m)) {
+                // Q-wire W3: a missing reading carries Quality and ua_statuscode only when a status was received; without
+                // them it is still published as missing (W5, W6) rather than refused and replaced by the previous value.
+                if (!(missing && noStatus(m)) && !validMetadata(m)) {
                     s.rejectedSamples++;
                     s.countersChanged = true;
                     out.addAll(staleOne(s, topic, "MISSING_METADATA"));
@@ -780,7 +791,8 @@ public final class JsonBridgeCore {
 
             ObjectNode n = JSON.createObjectNode();
             n.put("v", 1);
-            n.set("value", Boolean.TRUE.equals(m.getIsNull()) ? JSON.nullNode() : JsonValues.encode(m.getDataType(), m.getValue()));
+            n.set("value", missing ? JSON.nullNode() : JsonValues.encode(m.getDataType(), m.getValue()));
+            if (reason != null && reason.getValue() != null) n.put(MISSING_REASON, reason.getValue().toString());   // raw, known or not
             n.put("datatype", m.getDataType().getType());
             if (m.getTimestamp() != null) n.put("sourceTime", m.getTimestamp().getTime());
             Number server = property(m, "ua_server_timestamp");
@@ -839,6 +851,12 @@ public final class JsonBridgeCore {
         List<Publication> out = stale(one, null, reason, true);
         s.values.put(topic, one.values.get(topic));
         return out;
+    }
+
+    /** Neither {@code Quality} nor {@code ua_statuscode} is present: no status was received (Q-wire W3). */
+    static boolean noStatus(Metric m) {
+        PropertySet props = m.getProperties();
+        return props == null || (props.getPropertyValue("Quality") == null && props.getPropertyValue("ua_statuscode") == null);
     }
 
     /** {@code Quality} is an Int32 of 192, 0 or 500 and {@code ua_statuscode} a UInt32 (contract §2 and §3). */

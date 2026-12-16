@@ -181,6 +181,36 @@ class JsonBridgeProfileTest {
         assertEquals("LIVE", last(ndata(3, rpm(12)), RPM).get("state").asText(), "a valid sample brings it back");
     }
 
+    /** A Q-wire v1 missing reading: no value, the missing_reason String property, and only the status it received. */
+    private static Metric missingSample(String name, MetricDataType type, String reason, Integer quality, Long statusCode) throws Exception {
+        PropertySetBuilder p = new PropertySetBuilder();
+        if (quality != null) p.addProperty("Quality", new PropertyValue<>(PropertyDataType.Int32, quality));
+        if (statusCode != null) p.addProperty("ua_statuscode", new PropertyValue<>(PropertyDataType.UInt32, statusCode));
+        p.addProperty("missing_reason", new PropertyValue<>(PropertyDataType.String, reason));
+        return new MetricBuilder(name, type, null).properties(p.createPropertySet()).timestamp(null).createMetric();
+    }
+
+    @Test void governedMissingReadingWithoutStatus_isPublishedAsMissing_notReplacedByThePreviousValue() throws Exception {
+        governed(SHA_A);
+        nbirth(1000, DEF_A);
+        ndata(1, rpm(10));
+        List<Publication> out = ndata(2, missingSample("Rpm", MetricDataType.Int32, "read-failed", null, null));
+        JsonNode r = last(out, RPM);
+        assertTrue(r.get("value").isNull(), "W5: the previous value is not used any more");
+        assertEquals("read-failed", r.get("missing_reason").asText());
+        assertFalse(r.has("staleReason"), "not refused as MISSING_METADATA");
+        assertTrue(out.stream().noneMatch(p -> p.topic().equals(STATUS)), "no counter changed: nothing was rejected");
+    }
+
+    @Test void governedMissingReadingWithMalformedStatus_isStillRejected() throws Exception {
+        governed(SHA_A);
+        nbirth(1000, DEF_A);
+        ndata(1, rpm(10));
+        List<Publication> out = ndata(2, missingSample("Rpm", MetricDataType.Int32, "value-absent", 77, 0x80000000L));
+        assertEquals(1, last(out, STATUS).get("counters").get("rejectedSamples").asInt(), "Quality must be 192, 0 or 500");
+        assertEquals("MISSING_METADATA", last(out, RPM).get("staleReason").asText());
+    }
+
     @Test void governedSampleWithMalformedMetadata_isRejected() throws Exception {
         governed(SHA_A);
         nbirth(1000, DEF_A);

@@ -12,10 +12,10 @@ Both logs come from scripts/run-json-bridge-muninn-gate.sh: uns.log holds the br
 Field comparison (all phases): every LIVE value message that carries a seq is joined to the
 Sparkplug sample it came from (same generation, device or `_node`, seq and metric name; the latest
 such sample received before it). Value and datatype, sourceTime and serverTime, quality and
-uaStatusCode, generation, seq and definitionSha256 must equal the sample and its session; every
-_status bdSeq must equal the bdSeq of its generation's NBIRTH. A metadata field the input does not
-carry must be absent from the output: the judge reports it as MISSING and fails if the bridge
-made one up. Fields the v1 value message does not carry at all are listed as MISSING too.
+uaStatusCode, missing_reason (Q-wire v1), generation, seq and definitionSha256 must equal the sample
+and its session; every _status bdSeq must equal the bdSeq of its generation's NBIRTH. A metadata
+field the input does not carry must be absent from the output: the judge reports it as MISSING
+and fails if the bridge made one up. Fields the v1 value message does not carry at all are listed as MISSING too.
 
 Session recovery (phases 11-14): Muninn with a Primary Host births (bdSeq 0), the host goes
 offline (NDEATH, reconnect with bdSeq 1, no birth), comes back (new NBIRTH, bdSeq 1), and the gate
@@ -44,14 +44,14 @@ GROUP, EDGE = 'Line1', 'recipe-edge'
 BASE, STATUS = checker.BASE, checker.STATUS
 MEMBERS = checker.MEMBERS
 SPB = 'spBv1.0/' + GROUP + '/'
-CONTRACT_FIELDS = {'v', 'value', 'datatype', 'sourceTime', 'serverTime', 'quality', 'uaStatusCode', 'state',
-                   'staleReason', 'generation', 'seq', 'definitionSha256'}
+CONTRACT_FIELDS = {'v', 'value', 'missing_reason', 'datatype', 'sourceTime', 'serverTime', 'quality', 'uaStatusCode',
+                   'state', 'staleReason', 'generation', 'seq', 'definitionSha256'}
 # Sparkplug datatype code -> the name the bridge writes as datatype
 DATATYPES = {1: 'Int8', 2: 'Int16', 3: 'Int32', 4: 'Int64', 5: 'UInt8', 6: 'UInt16', 7: 'UInt32', 8: 'UInt64',
              9: 'Float', 10: 'Double', 11: 'Boolean', 12: 'String', 13: 'DateTime', 14: 'Text', 15: 'UUID'}
 # Output field, Sparkplug source; None for the metric timestamp
 METADATA = (('sourceTime', None), ('serverTime', 'ua_server_timestamp'), ('quality', 'Quality'),
-            ('uaStatusCode', 'ua_statuscode'))
+            ('uaStatusCode', 'ua_statuscode'), ('missing_reason', 'missing_reason'))
 # Sparkplug or OPC UA information the v1 value message has no field for
 NOT_CARRIED = (
     ('payload send time', 'every Sparkplug message carries it; the v1 value message has no field for it'),
@@ -320,7 +320,8 @@ def judge(uns, spb, device=None, retained12=None, retained14=None, decode_errors
                 (bad_time if f in ('sourceTime', 'serverTime') else bad_quality).append((f, r['topic'], want, have))
     check(f'sourceTime and serverTime equal the metric timestamp and ua_server_timestamp, absent when the input has '
           f'none ({len(bad_time)} differ or made up)', joined and not bad_time)
-    check(f'quality and uaStatusCode equal the Quality and ua_statuscode properties, absent when the input has none '
+    check(f'quality and uaStatusCode equal the Quality and ua_statuscode properties, and missing_reason the Q-wire '
+          f'missing_reason property, absent when the input has none '
           f'({len(bad_quality)} differ or made up)', joined and not bad_quality)
     for f, source in METADATA:
         inp, out = counts[f]

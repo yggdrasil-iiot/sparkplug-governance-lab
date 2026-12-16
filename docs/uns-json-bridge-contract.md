@@ -53,6 +53,7 @@ Muninn README와 소스를 기준으로 정리한 전제이다.
 | --- | --- | --- |
 | `v` | 예 | JSON 계약 메이저 버전이다. 필드 추가는 하위 호환되며 소비자는 모르는 필드를 무시한다. UDT SemVer와 별개이다. |
 | `value` | 예 | 아래 값 표현 규칙을 따른다. |
+| `missing_reason` | 아니오 | Q-wire v1 `missing_reason` 속성의 원문 문자열로, `"value": null`일 때만 나타나고 입력에 없으면 생략되며 camelCase 대신 계약의 철자를 따른다. |
 | `datatype` | 예 | Sparkplug `MetricDataType` 이름이다. |
 | `sourceTime` | 아니오 | 메트릭 `timestamp`이다. 값이 없으면 생략하며 전송 시각이나 브리지 수신 시각으로 채우지 않는다. |
 | `serverTime` | 아니오 | 속성 `ua_server_timestamp`이다. 값이 없으면 생략한다. |
@@ -69,6 +70,7 @@ Muninn README와 소스를 기준으로 정리한 전제이다.
 - NaN과 ±Infinity는 문자열 `"NaN"`, `"Infinity"`, `"-Infinity"`로 발행한다.
 - 문자열에는 완전한 JSON 이스케이프를 적용한다.
 - Sparkplug `is_null`은 `"value": null`로 발행한다.
+- Q-wire v1은 결측을 직접 표시하는 Muninn의 계약이며, 브리지는 바이트 사본을 `docs/contracts/upstream/q-wire.md`에 두고 `pins.json`에 고정한다. 결측 판독값에는 String 속성 `missing_reason`이 붙는다. 브리지는 이런 메트릭을 `"value": null`로 발행하고 `value` 바로 뒤에 `missing_reason`을 기록하며, 사유가 계약 표에 없어도 원문 문자열을 그대로 유지한다. 이런 메트릭에는 일반 값을 절대 기록하지 않는다. 값이 함께 있는 메트릭에 이 속성이 들어오면(W2는 `is_null`일 때만 허용한다), 브리지는 값을 버리고 결측으로 발행하며 이는 브리지 자체 선택에 따른 fail closed 동작이다. 이 속성이 없는 `is_null` 메트릭은 이전과 마찬가지로 `missing_reason` 없이 발행한다. 필드 이름은 다른 필드의 camelCase가 아니라 계약의 철자를 따른다.
 - Bytes 메트릭 값은 v1에서 발행하지 않는다.
 - `is_historical` 값은 retained 현재 값을 덮어쓰지 않아야 하며 v1에서는 발행하지 않는다.
 - `_types_/`, `Node Control/`, `bdSeq`, `governed_definition` 메트릭은 값 토픽으로 발행하지 않는다.
@@ -91,7 +93,7 @@ Muninn README와 소스를 기준으로 정리한 전제이다.
 | DBIRTH | 이 디바이스의 이름과 타입을 캐시에 등록하고 값을 `LIVE`로 발행한다. |
 | 기대 `seq`의 DATA | 이름, 타입, 메타데이터를 검사한 뒤 `LIVE`로 발행한다. |
 | 어떤 birth에도 없는 이름의 DATA | `governed`에서는 허용 digest 집합의 정의 멤버와 비교해 없으면 거부하고 `notInBirth`를 올린다. `generic`에서는 발행한다. |
-| `governed` 샘플의 `Quality`/`ua_statuscode` 누락 또는 형식 오류 | 샘플을 거부하고 이전 값을 `STALE`(`MISSING_METADATA`)로 재발행한다. `rejectedSamples`를 올린다. |
+| `governed` 샘플의 `Quality`/`ua_statuscode` 누락 또는 형식 오류 | 브리지는 샘플을 거부하고 `rejectedSamples` 카운터를 올리며, 토픽의 마지막 값이 `LIVE`였다면 이전 값을 `STALE` (`MISSING_METADATA`)로 재발행한다. 예외로 `Quality`와 `ua_statuscode`가 둘 다 없는 Q-wire v1 결측 판독값은 거부하지 않고(W3에 따라 상태를 받았을 때만 포함한다) 결측(`"value": null`과 `missing_reason`)으로 발행해 이전 값을 더는 쓰지 않지만(W5), 형식이 잘못된 `Quality`나 `ua_statuscode`가 붙은 결측 판독값은 그대로 거부한다. |
 | 짧은 재정렬 창 안의 `seq` 중복 또는 순서 바뀜 | 중복을 버리고 창 안에서 순서를 바로잡으며 255→0 순환을 처리한다. |
 | 창 이후에도 남는 `seq` 앞쪽 누락 | 영향받는 값을 `STALE`(`SEQ_GAP`)로 바꾸고 `seqGaps`를 올린다. 확인된 같은 세대 안에서는 뒤이은 샘플이 이름, 타입, 메타데이터 검사를 통과하면 그 메트릭이 `LIVE`로 복귀한다. Muninn은 주기마다 모든 멤버를 보내므로 다음 주기에 복구된다. |
 | `seq` 0 또는 초기화 의심(birth 유실 가능) | 세대가 불확실하다. 엣지를 `STALE`로 표시하고 `$sparkplug/certificates/#`를 재구독해 retained NBIRTH/DBIRTH를 받는다. 허용 digest 집합 안이면 새 세대를 열고, 밖이면 §6 규칙을 따른다. 정해진 시간 안에 복구되지 않으면 경보 수준을 높인다. |
@@ -271,7 +273,7 @@ birth 없이 `seq`가 초기화되는 경우(시나리오 9)는 §10.2에서 다
 - `generic` 엣지에서는 브리지가 판정 결과만 기록하고 아무 값도 차단하지 않는다. 빠진 필드는 생략하며 `Quality` 192를 따로 만들지 않는다.
 
 **`governed` 샘플 검사**
-- `governed` 엣지의 샘플(DBIRTH와 DATA 값)은 `Int32` 타입의 `Quality`(192, 0, 500 중 하나)와 `UInt32` 타입의 `ua_statuscode`를 모두 갖춰야 한다. 조건에 맞지 않으면 브리지는 샘플을 거부하고 `rejectedSamples` 카운터를 1 올리며, 토픽의 직전 값이 `LIVE`이면 `STALE`(`MISSING_METADATA`)로 다시 발행한다. 이후 올바른 샘플이 들어오면 브리지는 토픽을 다시 `LIVE`로 돌린다.
+- `governed` 엣지의 샘플(DBIRTH와 DATA 값)은 `Int32` 타입의 `Quality`(192, 0, 500 중 하나)와 `UInt32` 타입의 `ua_statuscode`를 모두 갖춰야 한다. 조건에 맞지 않으면 브리지는 샘플을 거부하고 `rejectedSamples` 카운터를 1 올리며, 토픽의 직전 값이 `LIVE`이면 `STALE`(`MISSING_METADATA`)로 다시 발행한다. 이후 올바른 샘플이 들어오면 브리지는 토픽을 다시 `LIVE`로 돌린다. 예외로 `Quality`와 `ua_statuscode`가 둘 다 없는 Q-wire v1 결측 판독값은 거부하지 않고(W3에 따라 상태를 받았을 때만 포함한다) 결측(`"value": null`과 `missing_reason`)으로 발행해 이전 값을 더는 쓰지 않으며(W5), 형식이 잘못된 `Quality`나 `ua_statuscode`가 들어 있는 결측 판독값은 여전히 거부한다.
 - `governed` DATA의 이름과 타입이 이번 세대의 birth(디바이스별 DBIRTH, `_node`의 NBIRTH) 선언에도 없고 `VERIFIED` 정의 멤버에도 없으면 브리지는 샘플을 거부하고 `notInBirth` 카운터를 1 올린다. 브리지는 NBIRTH의 정의 JSON에서 정의 멤버(이름과 타입)를 읽고, Muninn의 egress 검사와 같이 Tahu 타입 이름으로 비교한다. 타입이 선언과 다르면 브리지는 미선언으로 본다.
 - 카운터가 바뀌면 브리지는 그 메시지의 값보다 먼저 `_status`를 발행한다. 브리지는 `rejectedSamples`와 `notInBirth` 카운터를 다음 NBIRTH와 재시작 이후로도 유지한다.
 
