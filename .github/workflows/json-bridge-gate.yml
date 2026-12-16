@@ -2,12 +2,16 @@ name: json-bridge-gate
 
 # End-to-end JSON bridge gate with real Muninn input (docs/reproduce/json-bridge-muninn.md).
 # Not on pull requests or pushes: it needs Docker, sibling checkouts of Muninn and Bifrost, and about
-# 10 minutes. It runs only when dispatched: before merging a Muninn or Bifrost change, dispatch it with
+# 30 minutes. It runs only when dispatched: before merging a Muninn or Bifrost change, dispatch it with
 # that branch as muninn_ref or bifrost_ref.
-# It runs scripts/run-json-bridge-muninn-gate.sh twice, on the node path and with --device,
-# using the script's own mvn build of the bridge. Muninn and Bifrost follow the refs given (by
-# default their main branches); each gate's logs/versions.txt records the commits, image digests
-# and tool versions it ran with. Actions are pinned to commit SHAs.
+# It runs scripts/run-json-bridge-muninn-gate.sh on the signed path (the default: recipes and, with
+# --device, the hierarchy published signed with Bifrost's CLI in an empty work directory, and Muninn
+# without its unsigned-allow flags) on the node path and with --device, then the negative controls
+# (each must end in the expected FAIL or BLOCKED with 0 Muninn starts), then the unsigned exception
+# run on both paths as separate steps whose result is not a signed result. It uses the script's own
+# mvn build of the bridge. Muninn and Bifrost follow the refs given (by default their main branches);
+# each gate's logs/versions.txt records the commits, image digests and tool versions it ran with.
+# Actions are pinned to commit SHAs.
 # When report_failure is set, the report job keeps one issue titled as in REPORT_TITLE: a failed run
 # opens it, or comments on the open one, with a link to the run; a passing run closes the open one with
 # a comment.
@@ -37,7 +41,7 @@ jobs:
   gate:
     name: JSON bridge gate (Muninn input)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -66,8 +70,8 @@ jobs:
       - name: build Muninn (target/muninn.jar)
         run: mvn -B -ntp -DskipTests package
         working-directory: muninn
-      - name: build Bifrost sim and heimdall jars
-        run: mvn -B -ntp -DskipTests -pl sim,heimdall -am package
+      - name: build Bifrost sim, heimdall and gates jars
+        run: mvn -B -ntp -DskipTests -pl sim,heimdall,gates -am package
         working-directory: bifrost
       - name: fetch the HiveMQ Sparkplug Aware Extension (Apache-2.0, not committed)
         id: extension
@@ -79,22 +83,40 @@ jobs:
           echo "$AWARE_SHA256  $RUNNER_TEMP/$zip" | sha256sum -c -
           unzip -q "$RUNNER_TEMP/$zip" -d hivemq-extensions
           test -f hivemq-extensions/hivemq-sparkplug-aware-extension/hivemq-extension.xml
-      - name: gate, node path
+      - name: gate, node path (signed)
         working-directory: sparkplug-governance-lab
         run: bash scripts/run-json-bridge-muninn-gate.sh
-      - name: gate, device path (--device)
-        # runs even when the node path fails, once the inputs are in place
+      - name: gate, device path (signed, --device, first start from an empty work directory)
+        # this and the steps below run even when an earlier gate fails, once the inputs are in place
         if: ${{ !cancelled() && steps.extension.outcome == 'success' }}
         working-directory: sparkplug-governance-lab
         run: bash scripts/run-json-bridge-muninn-gate.sh --device
+      - name: negative controls (signed path, expected FAIL or BLOCKED with 0 Muninn starts)
+        if: ${{ !cancelled() && steps.extension.outcome == 'success' }}
+        working-directory: sparkplug-governance-lab
+        run: |
+          failed=0
+          for c in "bad-signature" "missing-path" "--device head-changed" "--device arg-path-changed" \
+                   "--device bad-hierarchy-signature" "--device missing-hierarchy-path"; do
+            set -- $c
+            if [ "$1" = --device ]; then args=(--device --control "$2"); else args=(--control "$1"); fi
+            bash scripts/run-json-bridge-muninn-gate.sh "${args[@]}" || failed=1
+          done
+          exit "$failed"
+      - name: unsigned exception, node path (reported separately, not a signed result)
+        if: ${{ !cancelled() && steps.extension.outcome == 'success' }}
+        working-directory: sparkplug-governance-lab
+        run: bash scripts/run-json-bridge-muninn-gate.sh --unsigned-exception
+      - name: unsigned exception, device path (reported separately, not a signed result)
+        if: ${{ !cancelled() && steps.extension.outcome == 'success' }}
+        working-directory: sparkplug-governance-lab
+        run: bash scripts/run-json-bridge-muninn-gate.sh --unsigned-exception --device
       - name: keep the gate logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: json-bridge-gate-logs
-          path: |
-            sparkplug-governance-lab/build/json-bridge-gate/logs
-            sparkplug-governance-lab/build/json-bridge-gate-device/logs
+          path: sparkplug-governance-lab/build/json-bridge-gate*/logs
           if-no-files-found: ignore
 
   report:
