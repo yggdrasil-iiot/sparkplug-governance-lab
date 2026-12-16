@@ -53,6 +53,7 @@ Assumptions compiled from the Muninn README and source code.
 | --- | --- | --- |
 | `v` | Yes | Major version of the JSON contract. Adding fields is backward-compatible, and consumers ignore unknown fields. Independent of UDT SemVer. |
 | `value` | Yes | Follows the value encoding rules below. |
+| `missing_reason` | No | Raw string from the Q-wire v1 `missing_reason` property, present only with `"value": null` and omitted when the input has none, using the contract's spelling instead of camelCase. |
 | `datatype` | Yes | Sparkplug `MetricDataType` name. |
 | `sourceTime` | No | Metric `timestamp`. Omitted when absent; not filled with transmit time or bridge receive time. |
 | `serverTime` | No | Property `ua_server_timestamp`. Omitted when absent. |
@@ -69,6 +70,7 @@ Value encoding rules:
 - NaN and ±Infinity are published as the strings `"NaN"`, `"Infinity"`, and `"-Infinity"`.
 - Full JSON escaping is applied to strings.
 - Sparkplug `is_null` is published as `"value": null`.
+- Explicit missing readings follow Muninn's Q-wire v1 contract (byte copy at `docs/contracts/upstream/q-wire.md`, pinned in `pins.json`). When a metric carries the String property `missing_reason`, the bridge publishes it with `"value": null` and writes `missing_reason` right after `value`, keeping the raw string even when the reason is not in the contract's table; it never writes a normal value for such a metric. If `missing_reason` arrives on a metric that also carries a value (W2 allows it only with `is_null`), the bridge drops the value and publishes the metric as missing (fail closed; this is the bridge's own choice). An `is_null` metric without the property is published as before, without `missing_reason`. The field name follows the contract's spelling, not the camelCase of the other fields.
 - Bytes metric values are not published in v1.
 - `is_historical` values must not overwrite the retained current value and are not published in v1.
 - `_types_/`, `Node Control/`, `bdSeq`, and `governed_definition` metrics are not published to value topics.
@@ -91,7 +93,7 @@ The bridge status topic is `uns/v1/_bridge/{bridgeId}` (retained), with `{"v":1,
 | DBIRTH | Registers this device's names and types in the cache and publishes values as `LIVE`. |
 | DATA with expected `seq` | Validates name, type, and metadata, then publishes as `LIVE`. |
 | DATA with a name not in any birth | In `governed`, checks against the definition members in the allowed digest set; if absent, rejects it and increments `notInBirth`. In `generic`, publishes it. |
-| Missing or malformed `Quality`/`ua_statuscode` in a `governed` sample | Rejects the sample and republishes the previous value as `STALE` (`MISSING_METADATA`). Increments `rejectedSamples`. |
+| Missing or malformed `Quality`/`ua_statuscode` in a `governed` sample | The bridge rejects the sample, increments `rejectedSamples`, and, if the topic's last value was `LIVE`, republishes the previous value as `STALE` (`MISSING_METADATA`). Exception: a Q-wire v1 missing reading carrying neither `Quality` nor `ua_statuscode` is not rejected (per W3, it carries them only when a status was received) and is published as missing (`"value": null` with `missing_reason`) so the previous value is no longer used (W5), whereas a missing reading with malformed `Quality` or `ua_statuscode` is still rejected. |
 | Duplicate or out-of-order `seq` within a short reorder window | Drops duplicates, reorders within the window, and handles 255→0 wraparound. |
 | Forward `seq` gap remaining after the window | Marks affected values `STALE` (`SEQ_GAP`) and increments `seqGaps`. Within the same known generation, once a subsequent sample passes name, type, and metadata validation, that metric returns to `LIVE`. Because Muninn sends all members every cycle, it recovers on the next cycle. |
 | `seq` 0 or suspected reset (possible missed birth) | The generation is uncertain. Marks the edge `STALE` and resubscribes to `$sparkplug/certificates/#` to receive retained NBIRTH/DBIRTH. Opens a new generation if the digest is in the allowed digest set; otherwise follows §6. Escalates alerting if not recovered within a set time. |
@@ -271,7 +273,7 @@ The fourth slice adds input profiles and digest judgement to `JsonBridgeCore` (s
 - For a `generic` edge, the bridge records the result and blocks nothing; it omits missing fields and does not fabricate `Quality` 192.
 
 **`governed` sample checks**
-- `governed` samples (DBIRTH and DATA values) require `Quality` as `Int32` with value 192, 0, or 500 and `ua_statuscode` as `UInt32`. Otherwise the bridge rejects the sample, increments `rejectedSamples`, and, if the topic's last value was `LIVE`, republishes it as `STALE` (`MISSING_METADATA`). A later valid sample returns the topic to `LIVE`.
+- `governed` samples (DBIRTH and DATA values) require `Quality` as `Int32` with value 192, 0, or 500 and `ua_statuscode` as `UInt32`. Otherwise the bridge rejects the sample, increments `rejectedSamples`, and, if the topic's last value was `LIVE`, republishes it as `STALE` (`MISSING_METADATA`). A later valid sample returns the topic to `LIVE`. As an exception, a Q-wire v1 missing reading that carries neither `Quality` nor `ua_statuscode` is not rejected (per W3, it carries them only when a status was received) and is published as missing (`"value": null` with `missing_reason`), so the previous value is no longer used (W5); a missing reading with malformed `Quality` or `ua_statuscode` is still rejected.
 - For `governed` DATA whose name and type are declared neither in a birth of this generation (DBIRTH per device, NBIRTH for `_node`) nor as a member of the `VERIFIED` definition, the bridge rejects the sample and increments `notInBirth`. The bridge reads definition members (name and type) from the NBIRTH definition JSON and compares types using the Tahu type name, matching Muninn's egress check. A type that differs from the declared one counts as not declared.
 - Whenever a counter changes, the bridge publishes `_status` before the values of that message. The `rejectedSamples` and `notInBirth` counters carry over to the next NBIRTH and through a restart.
 

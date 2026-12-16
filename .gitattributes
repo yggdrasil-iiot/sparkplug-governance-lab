@@ -1,3 +1,6 @@
 # Keep shell scripts LF so the shebang works under Git Bash on Windows checkouts
 *.sh text eol=lf
 *.wasm binary
+
+# Contracts owned by other repositories, kept byte for byte (see docs/contracts/upstream/pins.json).
+docs/contracts/upstream/** -text
