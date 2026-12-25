@@ -59,6 +59,8 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
  *       generation that no birth declares and no sample refreshes within {@code vanishMillis} of the new
  *       generation, is republished STALE ({@code NOT_IN_BIRTH}) and cleared with an empty retained message
  *       {@code vanishMillis} later unless a sample brings it back.</li>
+ *   <li>nothing of a device whose birth, live or certificate, or DATA carries {@code record_kind}: Muninn's joining
+ *       results (docs/contracts/upstream/q-wire-event-v2.md, a draft) are events, never current values.</li>
  * </ul>
  * Optional ({@link Settings#quarantine()}): the values a {@code governed} edge has blocked go, non-retained, to
  * {@code uns/v1/_quarantine/{group}/{edge}/{device|_node}/{metricPath}} with state {@code QUARANTINED}.
@@ -78,6 +80,8 @@ public final class JsonBridgeCore {
      * value, and an unknown reason is still missing; the raw string is kept.
      */
     static final String MISSING_REASON = "missing_reason";
+    /** Q-wire event v2: the property that marks a device of joining results (E2, E19). */
+    static final String RECORD_KIND = "record_kind";
     private static final ObjectMapper JSON = new ObjectMapper();
 
     /** Default reorder window: a bridge choice, not taken from the Sparkplug specification. */
@@ -461,6 +465,7 @@ public final class JsonBridgeCore {
             s.aliases.clear();
             s.deadDevices.clear();
             s.declared.clear();
+            s.joining.clear();
             for (Metric m : payload.getMetrics()) {
                 if ("bdSeq".equals(m.getName()) && m.getValue() instanceof Number) s.bdSeq = ((Number) m.getValue()).longValue();
             }
@@ -495,6 +500,7 @@ public final class JsonBridgeCore {
                 continue;
             }
             s.deadDevices.remove(device);
+            joining(s, device, e.getValue(), true);
             s.aliases.keySet().removeIf(k -> k.startsWith(device + "#"));
             Map<String, String> declared = s.declared.computeIfAbsent(device, k -> new HashMap<>());
             declared.clear();
@@ -753,6 +759,12 @@ public final class JsonBridgeCore {
     private List<Publication> values(String edge, String device, EdgeState s, SparkplugBPayload payload, boolean birth,
                                      boolean quarantined) {
         List<Publication> out = new ArrayList<>();
+        if (joining(s, device, payload, birth)) {   // events: nothing is published, and earlier values are withdrawn
+            for (Map.Entry<String, Value> e : quarantined ? List.<Map.Entry<String, Value>>of() : new ArrayList<>(s.values.entrySet())) {
+                if (device.equals(e.getValue().device()) && !s.vanished.containsKey(e.getKey())) out.addAll(markVanished(s, e.getKey()));
+            }
+            return out;
+        }
         for (Metric m : payload.getMetrics()) {
             String name = m.getName();
             if (m.getAlias() != null) {
@@ -817,6 +829,15 @@ public final class JsonBridgeCore {
             out.add(Publication.retained(topic, write(n)));
         }
         return out;
+    }
+
+    /** Whether the device sends joining results: a message with {@code record_kind} says so until a birth without it. */
+    private static boolean joining(EdgeState s, String device, SparkplugBPayload payload, boolean birth) {
+        boolean marked = payload.getMetrics().stream()
+                .anyMatch(m -> m.getProperties() != null && m.getProperties().getPropertyValue(RECORD_KIND) != null);
+        if (marked) s.joining.add(device);
+        else if (birth) s.joining.remove(device);
+        return s.joining.contains(device);
     }
 
     /**
@@ -946,6 +967,7 @@ public final class JsonBridgeCore {
         final Map<String, String> aliases = new HashMap<>();
         final Map<String, Value> values = new LinkedHashMap<>();
         final Set<String> deadDevices = new HashSet<>();
+        final Set<String> joining = new HashSet<>();   // devices of joining results: nothing of them is published
         int expectedSeq;   // -1: no baseline yet, taken from the next live DATA
         long seqGaps;
         final Map<Integer, Pending> pending = new HashMap<>();
