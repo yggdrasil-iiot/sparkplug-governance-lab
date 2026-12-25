@@ -73,6 +73,7 @@ Muninn README와 소스를 기준으로 정리한 전제이다.
 - Q-wire v1은 결측을 직접 표시하는 Muninn의 계약이며, 브리지는 바이트 사본을 `docs/contracts/upstream/q-wire.md`에 두고 `pins.json`에 고정한다. 결측 판독값에는 String 속성 `missing_reason`이 붙는다. 브리지는 이런 메트릭을 `"value": null`로 발행하고 `value` 바로 뒤에 `missing_reason`을 기록하며, 사유가 계약 표에 없어도 원문 문자열을 그대로 유지한다. 이런 메트릭에는 일반 값을 절대 기록하지 않는다. 값이 함께 있는 메트릭에 이 속성이 들어오면(W2는 `is_null`일 때만 허용한다), 브리지는 값을 버리고 결측으로 발행하며 이는 브리지 자체 선택에 따른 fail closed 동작이다. 이 속성이 없는 `is_null` 메트릭은 이전과 마찬가지로 `missing_reason` 없이 발행한다. 필드 이름은 다른 필드의 camelCase가 아니라 계약의 철자를 따른다.
 - Bytes 메트릭 값은 v1에서 발행하지 않는다.
 - `is_historical` 값은 retained 현재 값을 덮어쓰지 않아야 하며 v1에서는 발행하지 않는다.
+- Muninn 초안 계약 Q-wire event v2(브리지 보관 바이트 사본 `docs/contracts/upstream/q-wire-event-v2.md`)에서 정의하는 체결 결과는 현재 값이 아니라 이벤트다. DBIRTH(실시간 또는 인증서)나 DATA에 `record_kind` 속성이 있는 디바이스라면 브리지는 값 토픽이든 격리 토픽이든 아무것도 발행하지 않는다. 이 상태는 해당 디바이스의 `record_kind` 없는 다음 DBIRTH나 새 NBIRTH가 올 때까지 이어진다. 이런 디바이스에서 DATA나 실시간 DBIRTH가 오면 브리지는 앞서 발행한 그 디바이스 값을 STALE(`NOT_IN_BIRTH`)로 다시 발행하고 `vanishMillis` 뒤에 지운다(§10.4). 그 디바이스의 메시지는 `seq` 검사에는 그대로 포함되지만, 브리지는 형식이 올바른지 판단하지 않으며 건수로 세지도 않는다.
 - `_types_/`, `Node Control/`, `bdSeq`, `governed_definition` 메트릭은 값 토픽으로 발행하지 않는다.
 
 ## 5. 세션 규칙
