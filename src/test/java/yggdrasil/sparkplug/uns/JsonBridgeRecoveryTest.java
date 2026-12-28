@@ -3018,23 +3018,25 @@ class JsonBridgeRecoveryTest {
         assertTrue(live(out, VALUES + "Temp", 45), out.toString());
     }
 
-    /** A DBIRTH without a time: its certificate confirms it when it names the same metrics, and only then. */
-    @Test void aCertificateWithoutATimeConfirmsTheNamesItRepeats() throws Exception {
-        for (boolean other : new boolean[] {false, true}) {
-            timedCore();
-            core.onMessage("spBv1.0/G1/NBIRTH/E1", nbirthPayload(1000));
-            SparkplugBPayload birth = wire(1001, 1L, aliased("Temp", 7, 1)), now = other ? wire(1001, 2L, aliased("Else", 7, 1)) : birth;
-            birth.setTimestamp(null);
-            now.setTimestamp(null);
-            core.onMessage("spBv1.0/G1/DBIRTH/E1/D1", birth);
-            core.onMessage(CERT_D1, birth);
-            at("DDATA", 1010, 3L, alias(7, 41));
-            later();
-            List<Publication> out = new java.util.ArrayList<>(core.tick());
-            for (int i = 0; i < 4 && !core.drainCertificateRequests().isEmpty(); i++) out.addAll(core.onMessage(CERT_D1, now));
-            out.addAll(at("DDATA", 1020, 4L, alias(7, 42)));
-            assertEquals(!other, live(out, VALUES + "Temp", 42), other + " " + out);
+    /** After a gap nothing orders the certificate of a DBIRTH without a time, which Sparkplug does not allow: no alias is read until a later one. */
+    @Test void afterAGapADbirthWithoutATimeStaysStaleUntilOneWithATime() throws Exception {
+        timedCore();
+        core.onMessage("spBv1.0/G1/NBIRTH/E1", nbirthPayload(1000));
+        SparkplugBPayload birth = wire(1001, 1L, aliased("Temp", 7, 1));
+        birth.setTimestamp(null);
+        core.onMessage("spBv1.0/G1/DBIRTH/E1/D1", birth);
+        core.onMessage(CERT_D1, birth);
+        at("DDATA", 1010, 3L, alias(7, 41));   // 2 is lost
+        later();
+        List<Publication> out = new java.util.ArrayList<>(core.tick());
+        for (int i = 0; i < 3; i++) {
+            core.drainCertificateRequests();
+            out.addAll(core.onMessage(CERT_D1, birth));
+            out.addAll(at("DDATA", 1020 + i, 4L + i, alias(7, 42)));
         }
+        assertTrue(!live(out, VALUES + "Temp", 42) && !live(out, VALUES + "Temp", 41), out.toString());
+        core.onMessage("spBv1.0/G1/DBIRTH/E1/D1", wire(1030, 7L, aliased("Temp", 7, 2)));
+        assertTrue(live(at("DDATA", 1031, 8L, alias(7, 43)), VALUES + "Temp", 43));
     }
 
     private void endsAtThenOvertaken(long last) throws Exception {
@@ -3091,6 +3093,183 @@ class JsonBridgeRecoveryTest {
             for (int d = 1; d <= devices; d++) assertTrue(live(out, "uns/v1/G1/E1/D" + d + "/Temp", d), which + ": D" + d);
             assertTrue(live(out, "uns/v1/G1/E1/_node/Count", 30), which);
             assertTrue(out.stream().noneMatch(p -> p.json().contains("SEQ_GAP")), which + ": a gap");
+        }
+    }
+
+    /** The first DBIRTH of a session is stamped before the last one of the session before: its names count all the same. */
+    @Test void theFirstDbirthStampedBeforeTheLastOneOfTheSessionBeforeGivesTheNames() throws Exception {
+        for (boolean lost : new boolean[] {false, true}) {
+            timedCore();
+            core.reconnected();
+            SparkplugBPayload birth = wire(2063, 1L, aliased("Temp", 7, 2));
+            core.onMessage(CERT_NBIRTH, wire(2060, 0L, bdSeq(1)));
+            core.onMessage(CERT_D1, wire(2064, 3L, aliased("Old", 7, 1)));
+            core.onMessage(CERT_D1, birth);
+            core.onMessage(CERT_NBIRTH, wire(2065, 0L, bdSeq(2)));
+            List<Publication> out = new java.util.ArrayList<>();
+            if (!lost) out.addAll(core.onMessage("spBv1.0/G1/DBIRTH/E1/D1", birth));
+            for (int i = 0; i < 5; i++) {
+                out.addAll(at("DDATA", 2066 + i, 2L + i, alias(7, 42 + i)));
+                if (!core.drainCertificateRequests().isEmpty()) {
+                    out.addAll(core.onMessage(CERT_D1, birth));
+                    out.addAll(core.onMessage(CERT_NBIRTH, wire(2065, 0L, bdSeq(2))));
+                }
+                later(); out.addAll(core.tick());
+            }
+            assertTrue(out.stream().noneMatch(p -> p.topic().endsWith("/Old") && p.json().contains("LIVE")), lost + " " + out);
+            assertTrue(live(out, VALUES + "Temp", 46), lost + " " + out);
+        }
+    }
+
+    /** After a gap: the certificate of the lost first DBIRTH, stamped just before its NBIRTH, gives the names. */
+    @Test void theCertificateOfALostFirstDbirthStampedBeforeItsNbirthIsTakenAfterAGap() throws Exception {
+        timedCore();
+        core.onMessage("spBv1.0/G1/NBIRTH/E1", nbirthPayload(1000));
+        at("DBIRTH", 1001, 1L, aliased("Old", 7, 1));
+        for (long q = 2; q <= 40; q++) at("NDATA", 1000 + q, q, rpm((int) q));
+        ndeath(0);
+        core.onMessage("spBv1.0/G1/NBIRTH/E1", wire(2000, 0L, bdSeq(1)));
+        core.onMessage(CERT_D1, wire(1999, 1L, aliased("Temp", 7, 2)));   // its live one is lost
+        at("DDATA", 2010, 2L, alias(7, 41));
+        later();
+        List<Publication> out = new java.util.ArrayList<>(core.tick());
+        for (int i = 0; i < 5; i++) {
+            if (!core.drainCertificateRequests().isEmpty()) out.addAll(core.onMessage(CERT_D1, wire(1999, 1L, aliased("Temp", 7, 2))));
+            out.addAll(at("DDATA", 2020 + i, 3L + i, alias(7, 42 + i)));
+        }
+        assertTrue(live(out, VALUES + "Temp", 46), out.toString());
+    }
+
+    /** The DBIRTH certificate of the next session, in the millisecond of a message of this one that is far ahead of it by seq. */
+    @Test void aCertificateOfTheNextSessionFarBehindBySeqDoesNotNameADdataOfItsMillisecond() throws Exception {
+        for (long far : new long[] {15, 16, 17, 40, 120}) {
+            timedCore();
+            core.reconnected();
+            core.onMessage(CERT_NBIRTH, nbirthPayload(1000));
+            core.onMessage(CERT_D1, wire(1100, 1L, aliased("Old", 7, 1)));
+            at("DDATA", 1200, 2L, alias(7, 10));
+            for (long q = 3; q < 3 + far; q++) at("NDATA", 1300 + q, q, rpm((int) q));
+            core.onMessage(CERT_D1, wire(2000, 3L, aliased("Temp", 7, 2)));
+            assertTrue(!live(at("DDATA", 2000, 3 + far, alias(7, 42)), VALUES + "Temp", 42), "seq ahead by " + far);
+        }
+    }
+
+    /** The first message of a session, stamped just before its NBIRTH, overtakes it: what the NBIRTH says is not current. */
+    @Test void aFirstMessageStampedBeforeTheNbirthItOvertakesWithdrawsItsValues() throws Exception {
+        endsAtThenOvertaken(40);
+        at("NDATA", 1999, 1L, rpm(42));
+        List<Publication> out = new java.util.ArrayList<>(core.onMessage("spBv1.0/G1/NBIRTH/E1", wire(2000, 0L, bdSeq(1), rpm(10))));
+        later(); out.addAll(core.tick());
+        later(); out.addAll(core.tick());
+        assertEquals("STALE", last(out, RPM).get("state").asText());
+    }
+
+    /** Before the NDEATH a message of the next session came, and then a late one of the session that ended. */
+    @Test void theLatestMessageBeforeAnNdeathTellsThatTheNextNbirthWasOvertaken() throws Exception {
+        timedCore();
+        core.reconnected();
+        core.onMessage(CERT_NBIRTH, nbirthPayload(1000));
+        core.disconnected();
+        core.reconnected();
+        at("NDATA", 2001, 1L, rpm(42));
+        at("DBIRTH", 1040, 40L, aliased("Temp", 7, 1));
+        ndeath(0);
+        List<Publication> out = new java.util.ArrayList<>(core.onMessage("spBv1.0/G1/NBIRTH/E1", wire(2000, 0L, bdSeq(1), rpm(10))));
+        later(); out.addAll(core.tick());
+        later(); out.addAll(core.tick());
+        assertEquals("STALE", last(out, RPM).get("state").asText());
+    }
+
+    /** A DDATA overtakes its NBIRTH and its DBIRTH. It may be of another session, so it is not applied, but the older value does not stay. */
+    @Test void whatADdataThatOvertookTwoBirthsReplacedDoesNotStayLive() throws Exception {
+        for (long last : new long[] {17, 40, 200}) {   // a seq that the session before cannot send any more
+            endsAtThenOvertaken(last);
+            at("DDATA", 2002, 2L, alias(7, 42));
+            List<Publication> out = new java.util.ArrayList<>(core.onMessage("spBv1.0/G1/NBIRTH/E1", wire(2000, 0L, bdSeq(1))));
+            out.addAll(at("DBIRTH", 2001, 1L, aliased("Temp", 7, 10)));
+            core.onMessage(CERT_NBIRTH, wire(2000, 0L, bdSeq(1)));
+            core.onMessage(CERT_D1, wire(2001, 1L, aliased("Temp", 7, 10)));
+            later(); out.addAll(core.tick());
+            assertEquals("STALE", last(out, VALUES + "Temp").get("state").asText(), last + " " + out);
+            core.onMessage(CERT_D1, wire(2001, 1L, aliased("Temp", 7, 10)));   // asked for again after the gap
+            core.onMessage(CERT_D1, wire(2001, 1L, aliased("Temp", 7, 10)));
+            assertTrue(live(at("DDATA", 3000, 3L, alias(7, 43)), VALUES + "Temp", 43));
+        }
+    }
+
+    /** A DDATA of the next session overtakes the NBIRTH of this one too: it does not get a name of this one. */
+    @Test void aDdataOfTheNextSessionThatOvertookThisNbirthIsNotOfThisOne() throws Exception {
+        timedCore();
+        List<Publication> out = new java.util.ArrayList<>(at("DDATA", 3020, 2L, alias(7, 42)));
+        out.addAll(core.onMessage("spBv1.0/G1/NBIRTH/E1", wire(2000, 0L, bdSeq(1))));
+        out.addAll(core.onMessage(CERT_NBIRTH, wire(2000, 0L, bdSeq(1))));
+        out.addAll(core.onMessage(CERT_NBIRTH, wire(3000, 0L, bdSeq(2))));
+        out.addAll(at("NDATA", 2020, 2L, rpm(1)));
+        out.addAll(at("DBIRTH", 2010, 1L, aliased("Old", 7, 1)));
+        out.addAll(core.onMessage("spBv1.0/G1/NBIRTH/E1", wire(3000, 0L, bdSeq(2))));
+        out.addAll(at("DBIRTH", 3010, 1L, aliased("New", 7, 2)));
+        assertTrue(!live(out, VALUES + "Old", 42), out.toString());
+    }
+
+    /** The session before went on for longer than the window before it ended, and the clock was set back. */
+    @Test void aLateDdataOfASessionThatWentOnUnseenIsNotOfTheNewOne() throws Exception {
+        timedCore();
+        core.onMessage("spBv1.0/G1/NBIRTH/E1", nbirthPayload(1000));
+        at("DBIRTH", 1001, 1L, aliased("Old", 7, 1));
+        for (long q = 2; q < 240; q++) at("NDATA", 1000 + q, q, rpm((int) q));
+        List<Publication> out = new java.util.ArrayList<>(at("DDATA", 2100, 2L, alias(7, 42)));
+        out.addAll(ndeath(0));
+        out.addAll(core.onMessage("spBv1.0/G1/NBIRTH/E1", wire(2000, 0L, bdSeq(1))));
+        out.addAll(at("DBIRTH", 2001, 1L, aliased("New", 7, 2)));
+        later(); out.addAll(core.tick());
+        assertTrue(!live(out, VALUES + "New", 42), out.toString());
+    }
+
+    /** The same, but the message in its place comes after all: that one counts. */
+    @Test void aMessageOfTheSessionBeforeThatWaitsGivesWayToTheOneWithItsSeq() throws Exception {
+        endsAtThenOvertaken(256);
+        at("NDATA", 2000, 2L, rpm(42));   // of the session before
+        List<Publication> out = new java.util.ArrayList<>(core.onMessage("spBv1.0/G1/NBIRTH/E1", wire(2000, 0L, bdSeq(1), rpm(10))));
+        out.addAll(at("NDATA", 2002, 2L, rpm(12)));
+        out.addAll(at("NDATA", 2001, 1L, rpm(11)));
+        later(); out.addAll(core.tick());
+        assertTrue(!live(out, RPM, 42), out.toString());
+        assertEquals("LIVE 12", state(out));
+    }
+
+    /** While it is open which of two sessions goes on, a certificate does not make a value LIVE either. */
+    @Test void aCertificateMakesNothingLiveWhileTheSessionIsUnsettled() throws Exception {
+        timedCore();
+        core.onMessage("spBv1.0/G1/NBIRTH/E1", nbirthPayload(1000));
+        core.onMessage(CERT_NBIRTH, wire(3000, 0L, bdSeq(2)));
+        core.onMessage("spBv1.0/G1/NBIRTH/E1", wire(2000, 0L, bdSeq(1)));
+        List<Publication> out = new java.util.ArrayList<>(at("DBIRTH", 2001, 1L, aliased("Temp", 7, 10)));
+        core.onMessage(CERT_D1, wire(2001, 1L, aliased("Temp", 7, 10)));
+        out = new java.util.ArrayList<>(at("DDATA", 2003, 3L, alias(7, 42)));
+        later(); out.addAll(core.tick());
+        out.addAll(core.onMessage(CERT_D1, wire(2001, 1L, aliased("Temp", 7, 10))));
+        out.addAll(core.onMessage(CERT_D1, wire(2001, 1L, aliased("Temp", 7, 10))));
+        assertTrue(!live(out, VALUES + "Temp", 42), out.toString());
+    }
+
+    /** The NBIRTH has no time, which Sparkplug does not allow. The broker answers each request with the same certificates. */
+    @Test void theRequestsForCertificatesEndWhenTheNbirthHasNoTime() throws Exception {
+        for (boolean nbirthFirst : new boolean[] {true, false}) {
+            timedCore();
+            core.reconnected();
+            SparkplugBPayload nbirth = new SparkplugBPayload(null, List.of(bdSeq(3)), 0L, null, null), dbirth = wire(4766, 19L, aliased("Temp", 7, 10));
+            if (nbirthFirst) core.onMessage(CERT_NBIRTH, nbirth);
+            core.onMessage(CERT_D1, dbirth);
+            if (!nbirthFirst) core.onMessage(CERT_NBIRTH, nbirth);
+            int asked = 0;
+            for (int i = 0; i < 50; i++) {
+                later(); core.tick();
+                if (core.drainCertificateRequests().isEmpty()) continue;
+                asked++;
+                core.onMessage(CERT_NBIRTH, nbirth);
+                core.onMessage(CERT_D1, dbirth);
+            }
+            assertTrue(asked < 5, "asked " + asked + " times");
         }
     }
 }
