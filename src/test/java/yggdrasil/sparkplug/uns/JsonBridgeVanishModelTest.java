@@ -222,7 +222,6 @@ class JsonBridgeVanishModelTest {
                 while (deliver()) { }
                 tick(700);
             }
-            if (late) return;   // a late message of the session before can leave its value: seq fits both (contract, known limit)
             for (String topic : retained.keySet()) {
                 String[] t = topic.split("/");
                 if (t.length < 6 || !born.containsKey(t[4]) || born.get(t[4]).names().isEmpty()) continue;

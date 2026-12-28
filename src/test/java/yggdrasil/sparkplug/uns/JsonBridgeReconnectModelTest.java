@@ -25,6 +25,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
  * seeds). Two neighbouring messages of a session may change places, as in a clustered broker; after a reconnect the certificates arrive one by one,
  * in any order, between live messages. Every value is unique, so each LIVE value can be compared with what was sent:
  * its topic and its generation must be right, and once the certificates are in, the next value must be LIVE.
+ * An NBIRTH or NDEATH may change places as well, and the last messages of an interruption may still arrive after it.
  */
 class JsonBridgeReconnectModelTest {
 
@@ -41,7 +42,11 @@ class JsonBridgeReconnectModelTest {
     private boolean connected, deviceAlive;
     private long now, session, bdSeq, seq, value;
     private String aliased, nodeAliased;
-    private boolean reorder;
+    private boolean reorder, sessionsToo, underWay;
+    private final List<Message> lost = new ArrayList<>();         // the last ones sent while disconnected
+    private final Deque<Message> arriving = new ArrayDeque<>();   // of those, the ones that still arrive
+    private final java.util.Set<Long> announced = new java.util.HashSet<>();   // sessions whose NBIRTH or certificate has come since the reconnect
+    private final Map<String, Long> newest = new HashMap<>();     // topic -> its last LIVE value
     private Message late;
     private boolean heard;   // a live message since the reconnect: before it, the bridge has no seq to compare with
 
@@ -53,6 +58,10 @@ class JsonBridgeReconnectModelTest {
         replaced.clear();
         certificates.clear();
         log.clear();
+        lost.clear();
+        arriving.clear();
+        announced.clear();
+        newest.clear();
         connected = true;
         late = null;
         now = 1000;
@@ -66,17 +75,23 @@ class JsonBridgeReconnectModelTest {
         boolean birth = topic.equals(NBIRTH) || topic.equals(DBIRTH);
         if (birth && retained.containsKey(topic)) replaced.put(topic, retained.get(topic));
         if (birth) retained.put(topic, payload);
-        if (!connected) return;
+        if (!connected) {
+            lost.add(new Message(topic, payload));
+            if (lost.size() > 3) lost.remove(0);
+            return;
+        }
+        while (!arriving.isEmpty()) arrive();
         if (birth && reorder && random.nextInt(3) == 0) {   // the broker may send the certificate before the birth, and before a message in between
             log.add(CERT + topic + " of " + now + " (before the birth)");
             deliver(CERT + topic, payload);
         }
         boolean session = topic.contains("NBIRTH") || topic.contains("NDEATH");
-        if (!session && late == null && reorder && heard && random.nextInt(8) == 0) {
+        if (sessionsToo && late != null && late.topic().equals(topic)) flush();   // a topic keeps its order
+        if ((!session || sessionsToo) && late == null && reorder && heard && random.nextInt(8) == 0) {
             late = new Message(topic, payload);
             log.add("  (arrives after the next one)");
         } else {
-            if (session) flush();
+            if (session && !sessionsToo) flush();
             deliver(topic, payload);
             heard = true;
             flush();
@@ -95,7 +110,16 @@ class JsonBridgeReconnectModelTest {
         deliver(m.topic(), m.payload());
     }
 
+    private void arrive() throws Exception {
+        Message m = arriving.poll();
+        if (m == null) return;
+        log.add("  still arrives: " + m.topic() + " seq " + m.payload().getSeq());
+        deliver(m.topic(), m.payload());
+        heard = true;
+    }
+
     private void deliver(String topic, SparkplugBPayload payload) throws Exception {
+        if (topic.endsWith(NBIRTH)) announced.add(payload.getTimestamp().getTime());
         take(core.onMessage(topic, payload));
     }
 
@@ -104,7 +128,11 @@ class JsonBridgeReconnectModelTest {
             if (p.topic().contains("/_status/")) continue;
             JsonNode n = new ObjectMapper().readTree(p.json());
             if (!"LIVE".equals(n.path("state").asText())) continue;
-            assertEquals(sent.get(n.get("value").asLong()), p.topic() + " " + n.get("generation").asText(), () -> String.join("\n", log));
+            String truth = sent.get(n.get("value").asLong());
+            if ((sessionsToo || underWay) && !announced.contains(Long.parseLong(truth.substring(truth.indexOf('@') + 1)))) continue;   // the bridge cannot know that session yet
+            assertEquals(truth, p.topic() + " " + n.get("generation").asText(), () -> String.join("\n", log));
+            Long before = newest.put(p.topic(), n.get("value").asLong());
+            assertTrue(before == null || before <= n.get("value").asLong(), () -> "an older value is LIVE again: " + p + "\n" + String.join("\n", log));
             if (p.topic().contains("/D1/")) lastLive = n.get("value").asLong();
         }
     }
@@ -118,7 +146,7 @@ class JsonBridgeReconnectModelTest {
     private void nbirth() throws Exception {
         session = now;
         seq = 0;
-        bdSeq = random.nextInt(3) == 0 ? 0 : bdSeq + 1;   // 0: the process started again
+        bdSeq = !sessionsToo && !underWay && random.nextInt(3) == 0 ? 0 : bdSeq + 1;   // 0: the process started again
         deviceAlive = false;
         publish(NBIRTH, payload().addMetric(new MetricBuilder("bdSeq", MetricDataType.Int64, bdSeq).createMetric())
                 .addMetric(new MetricBuilder(nodeAliased = random.nextBoolean() ? "Speed" : "Load", MetricDataType.Int64, nextOfNode()).alias(7L).createMetric())
@@ -163,6 +191,9 @@ class JsonBridgeReconnectModelTest {
         heard = false;
         log.add("reconnected");
         core.reconnected();
+        announced.clear();
+        if (underWay) arriving.addAll(lost.subList(random.nextInt(lost.size() + 1), lost.size()));
+        lost.clear();
         List<Message> all = new ArrayList<>();
         retained.forEach((t, p) -> all.add(new Message(CERT + t, p)));
         java.util.Collections.shuffle(all, random);
@@ -181,7 +212,14 @@ class JsonBridgeReconnectModelTest {
         certificates.clear();
     }
 
+    /** The bridge subscribes again: the broker sends its retained certificates once more. */
+    private void answer() {
+        if (connected && !core.drainCertificateRequests().isEmpty()) retained.forEach((t, p) -> certificates.add(new Message(CERT + t, p)));
+    }
+
     private void certificate() throws Exception {
+        answer();
+        if (connected && random.nextBoolean()) arrive();
         Message m = certificates.poll();
         if (m == null || !connected) return;
         log.add(m.topic() + " of " + m.payload().getTimestamp().getTime());
@@ -194,6 +232,16 @@ class JsonBridgeReconnectModelTest {
 
     @Test void theSameWhenNeighboursChangePlaces() throws Exception {
         reorder = true;
+        run();
+    }
+
+    @Test void theSameWhenAnNbirthOrNdeathChangesPlacesToo() throws Exception {
+        reorder = sessionsToo = true;
+        run();
+    }
+
+    @Test void theSameWhenTheLastMessagesOfAnInterruptionStillArrive() throws Exception {
+        underWay = true;
         run();
     }
 
@@ -215,6 +263,7 @@ class JsonBridgeReconnectModelTest {
                 } else if (r == 10) {
                     connected = false;
                     late = null;
+                    arriving.clear();
                     log.add("disconnected");
                     if (random.nextBoolean()) {   // else the loss is noticed only when the connection is back
                         take(core.disconnected());
@@ -228,6 +277,7 @@ class JsonBridgeReconnectModelTest {
                 else certificate();
             }
             if (!connected) reconnect();
+            while (!arriving.isEmpty()) arrive();
             flush();
             boolean swap = reorder;
             reorder = false;   // settled: from here on everything arrives in order
@@ -238,6 +288,10 @@ class JsonBridgeReconnectModelTest {
             reorder = swap;
             now += JsonBridgeCore.DEFAULT_WINDOW_MILLIS;
             take(core.tick());   // a message lost before leaves a gap, which the window closes
+            for (int i = 0; i < 2; i++) {   // the names after a gap are asked for twice
+                answer();
+                while (!certificates.isEmpty()) certificate();
+            }
             int s = seed;
             assertEquals(value, lastLive, () -> "seed " + s + ": the value after recovery is not LIVE\n" + String.join("\n", log));
         }

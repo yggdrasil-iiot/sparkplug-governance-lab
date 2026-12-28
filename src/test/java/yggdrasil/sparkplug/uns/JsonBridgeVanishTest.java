@@ -389,7 +389,7 @@ class JsonBridgeVanishTest {
         live("NDATA/E1", 1500, 1, dbl("Rpm", 1.0));
         now[0] = JsonBridgeCore.CLOCK_CHANGE_MILLIS;
         List<Publication> out = core.tick();
-        assertEquals("24.0 STALE", last(out, D1_TEMP).get("value").asDouble() + " " + last(out, D1_TEMP).get("state").asText());   // not known to be current
+        assertEquals("24.0 LIVE", last(out, D1_TEMP).get("value").asDouble() + " " + last(out, D1_TEMP).get("state").asText());   // the late one says nothing of it
         assertTrue(cleared(out, LEVEL));
         assertEquals("LIVE", last(live("DDATA/E1/D1", 9005, 5, dbl("Temp", 25.0)), D1_TEMP).get("state").asText());
     }

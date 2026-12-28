@@ -4,6 +4,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.Collections;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -35,6 +36,8 @@ import yggdrasil.sparkplug.uns.Publication;
  * On start the bridge reads its own retained output under uns/v1/{group}/#, republishes it STALE
  * (BRIDGE_RESTART), then subscribes to the aware certificates before the live topics (contract §5).
  * {@link MqttLink} opens a lost connection again; a new input connection is handled like a restart.
+ * While the publish connection is lost, output waits in memory up to {@link #MAX_BACKLOG} messages; then the input
+ * connection is given up as well, until what waits is out.
  * Never publishes NCMD or STATE.
  */
 public class SparkplugToJsonBridge {
@@ -45,7 +48,11 @@ public class SparkplugToJsonBridge {
     /** At start, a connection lost while the retained output is read is tried again this often before connect() fails. */
     static final int START_ATTEMPTS = 5;
 
+    /** So many messages may wait for the publish connection before the bridge stops taking input. */
+    static final int MAX_BACKLOG = 100_000;
+
     int waitSeconds = MqttLink.WAIT_SECONDS;
+    int maxBacklog = MAX_BACKLOG;
 
     private final String group;
     private final String bridgeId;
@@ -58,6 +65,7 @@ public class SparkplugToJsonBridge {
     private volatile Map<String, String> restoring;   // non-null while the retained output is being read
     private volatile long lastRestoreArrival;
     private final Deque<Publication> backlog = new ArrayDeque<>();   // output not yet accepted by the pub client (guarded by core)
+    private volatile boolean full;                                     // the backlog reached its limit and is not out yet: no input
     private boolean subscribed, followed;                              // to the live topics: now, and ever (link thread)
     private boolean restored;                                          // the retained output was read; no online:true before (guarded by core)
     private boolean announceOnline;                                    // publish online:true once the backlog is out (guarded by core)
@@ -100,6 +108,7 @@ public class SparkplugToJsonBridge {
             @Override public void connected() throws Exception { follow(); }
             @Override public void lost() { if (restored) queue(core.disconnected()); }   // paho interrupts this thread: the timer sends it
             @Override public void arrived(String topic, MqttMessage m) { receive(topic, m); }
+            @Override public boolean wanted() { return !full; }
         });
         synchronized (core) {
             pub = out;
@@ -251,6 +260,10 @@ public class SparkplugToJsonBridge {
     private void publish(List<Publication> outs) {
         queue(outs);
         flush();
+        if (full || backlog.size() < maxBacklog) return;
+        full = true;
+        System.out.println("[BRIDGE] " + backlog.size() + " messages wait for the publish connection: input stopped until they are out");
+        sub.drop();   // its values go STALE in the backlog, and the certificates bring the sessions back
     }
 
     /**
@@ -258,9 +271,12 @@ public class SparkplugToJsonBridge {
      * not to be current.
      */
     private void queue(List<Publication> outs) {
-        for (Publication out : outs) {
-            if (!backlog.isEmpty() && out.json().contains(STALE)) backlog.removeIf(p -> p.topic().equals(out.topic()) && p.retained());
-            backlog.addLast(out);
+        Map<String, Integer> stale = new HashMap<>();   // topic -> its last STALE in outs
+        for (int i = 0; i < outs.size(); i++) if (outs.get(i).json().contains(STALE)) stale.put(outs.get(i).topic(), i);
+        if (!stale.isEmpty()) backlog.removeIf(p -> p.retained() && stale.containsKey(p.topic()));
+        for (int i = 0; i < outs.size(); i++) {
+            Publication out = outs.get(i);
+            if (!out.retained() || i >= stale.getOrDefault(out.topic(), 0)) backlog.addLast(out);
         }
     }
 
@@ -275,6 +291,7 @@ public class SparkplugToJsonBridge {
                 System.out.println("[BRIDGE] >> " + out.topic() + " = " + out.json());
             }
             deferredLogged = -1;
+            full = false;
             if (announceOnline) {
                 pub.publish(JsonBridgeCore.bridgeStatusTopic(bridgeId), utf8(JsonBridgeCore.bridgeStatusJson(true)), 1, true);
                 announceOnline = false;

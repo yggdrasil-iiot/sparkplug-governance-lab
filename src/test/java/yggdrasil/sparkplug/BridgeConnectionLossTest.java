@@ -204,6 +204,57 @@ class BridgeConnectionLossTest {
         }
     }
 
+    /** What was taken comes out in order; what was not taken is not passed off as current. */
+    @Test void inputStopsWhileTooMuchWaitsForThePublishConnection() throws Exception {
+        try (MiniBroker broker = new MiniBroker()) {
+            SparkplugToJsonBridge bridge = liveBridge(broker);
+            bridge.maxBacklog = 5;
+            try {
+                broker.refusePub = true;
+                broker.cut("b-pub");
+                Socket input = broker.links.get("b-sub");
+                await("the publish connection lost", () -> {
+                    try { broker.send("spBv1.0/G1/NDATA/E1", rpm(1, 0)); } catch (Exception e) { return false; }   // a repeated seq changes nothing
+                    return Thread.getAllStackTraces().keySet().stream().noneMatch(t -> t.getName().equals("b-pub-discard"));
+                });
+                for (int i = 2; i <= 6; i++) broker.send("spBv1.0/G1/NDATA/E1", rpm(i, i * 10));
+                await("the input connection given up", input::isClosed);
+                Thread.sleep(2500);
+                assertEquals(1, broker.connects.get("b-sub"));   // and not opened again
+                int before = broker.history(RPM).size();
+                broker.refusePub = false;
+                await("both connections", () -> broker.connects.get("b-pub") == 2 && broker.connects.get("b-sub") == 2 && broker.subscribed);
+                List<String> sent = broker.history(RPM).subList(before, broker.history(RPM).size());
+                assertEquals(1, sent.size(), sent.toString());
+                assertTrue(sent.get(0).contains("STALE") && sent.get(0).contains("\"value\":60,"), sent.toString());
+                broker.send("spBv1.0/G1/NBIRTH/E1", birth(2000));
+                broker.send("spBv1.0/G1/NDATA/E1", rpm(1, 70));
+                await("LIVE again", () -> broker.last(RPM).contains("\"value\":70,") && broker.last(RPM).contains("LIVE"));
+            } finally {
+                bridge.close();
+            }
+        }
+    }
+
+    /** The backlog gets full between the decision to connect and the connection. */
+    @Test void aConnectionThatIsNoLongerWantedIsNotOpened() throws Exception {
+        try (MiniBroker broker = new MiniBroker()) {
+            java.util.concurrent.atomic.AtomicInteger asked = new java.util.concurrent.atomic.AtomicInteger();
+            java.util.concurrent.atomic.AtomicBoolean opened = new java.util.concurrent.atomic.AtomicBoolean();
+            MqttLink link = new MqttLink("tcp://127.0.0.1:" + broker.server.getLocalPort(), "b-x", new MqttConnectOptions(), 2, new Object(), new MqttLink.Work() {
+                @Override public void opened() { opened.set(true); }
+                @Override public boolean wanted() { return asked.incrementAndGet() == 1; }
+            });
+            try {
+                link.start(1);
+                assertTrue(asked.get() >= 2);
+                assertTrue(!opened.get() && !broker.connects.containsKey("b-x"));
+            } finally {
+                link.close();
+            }
+        }
+    }
+
     @Test void aBrokerThatRefusesOnlyTheCertificatesIsStillFollowed() throws Exception {
         try (MiniBroker broker = new MiniBroker()) {
             broker.refuseCertificates = true;

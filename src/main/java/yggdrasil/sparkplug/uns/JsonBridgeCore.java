@@ -80,8 +80,24 @@ public final class JsonBridgeCore {
     public static final String CERTIFICATES = "$sparkplug/certificates/";
     private static final int LEFT_GENERATIONS = 32;
     private static final int CLOCK_SET_BACK = 2;
+    private static final int UNDECIDED = 3;
     /** Messages older than the known session that go on for this long are not late ones: the edge's clock was set back. */
     static final long CLOCK_CHANGE_MILLIS = 5000;
+
+    /** So many messages older than the session are kept at most until it is known whether the clock was set back. */
+    static final int MAX_EARLY = 1000;
+    /** So long a late NBIRTH waits for the certificate that tells whether its session is the last: they are asked for once a second. */
+    private static final long UNSETTLED_MILLIS = 3_000;
+    /** The stamps of messages that follow each other may be this far from their order. */
+    private static final long STAMP_MILLIS = 5;
+    private static final int NO_SEQ = -2;
+
+    /** So many births of one device wait at most for the DATA sent after them. */
+    static final int MAX_BIRTHS = 32;
+    /** So many DDATA of one device wait at most for its names to be confirmed after a gap. */
+    static final int MAX_UNNAMED = 256;
+    /** A {@link Pending} whose message is known to have been sent, but is not applied: its place in the seq is a gap. */
+    private static final String LOST = "LOST";
     static final String GOVERNED_DEFINITION = "governed_definition";
     /**
      * Q-wire v1 (docs/contracts/upstream/q-wire.md, W1 and W2): the String property of an explicit missing reading,
@@ -117,6 +133,7 @@ public final class JsonBridgeCore {
     private final boolean quarantine;
     private final Map<String, EdgeState> edges = new HashMap<>();
     private long untimedBirths;
+    private boolean certificates;   // one has come: the broker is Sparkplug aware
     private final Set<String> certificateRequests = new java.util.LinkedHashSet<>();
     private final Map<String, EdgeProfile> profiles;
 
@@ -330,11 +347,14 @@ public final class JsonBridgeCore {
             EdgeState s = e.getValue();
             s.knownOffline = s.knownOffline || (s.confirmed && !s.online);   // NDEATH seen and no live message since
             s.confirmed = false;
+            s.bornNow = false;
             s.acceptCertificates = true;
             s.awaitingCertificate = true;   // the edge may have restarted meanwhile: no DATA with the birth known before
             s.expectedSeq = -1;
             s.pending.clear();
             s.forgetDevices();
+            s.named.clear();   // a device may have been born again unseen; the certificates come again
+            s.arrived.clear();
             if (s.knownOffline) endRecovery(s);
             else startRecovery(s);
             out.add(status(e.getKey(), s));
@@ -354,6 +374,39 @@ public final class JsonBridgeCore {
 
     /** Handles one Sparkplug message; returns nothing for topics outside this group, commands and STATE. */
     public synchronized List<Publication> onMessage(String topic, SparkplugBPayload payload) {
+        List<Publication> out = handle(topic, payload);
+        String[] p = (topic.startsWith(CERTIFICATES) ? topic.substring(CERTIFICATES.length()) : topic).split("/");
+        EdgeState s = p.length < 4 || !group.equals(p[1]) ? null : edges.get(p[3]);
+        return s == null || !s.unsettled ? out : unsettled(s, out);
+    }
+
+    /** While it is not known whether the session is the last one its values go out STALE; they come back when it is ({@link #settled}). */
+    private List<Publication> unsettled(EdgeState s, List<Publication> published) {
+        List<Publication> out = new ArrayList<>(published);
+        out.removeIf(p -> s.values.containsKey(p.topic()) && p.json().contains("\"state\":\"LIVE\""));
+        Map<String, Value> was = new LinkedHashMap<>(s.suspended);
+        for (String topic : List.copyOf(s.values.keySet())) {
+            Value current = s.values.get(topic);
+            List<Publication> withdrawn = staleOne(s, topic, "BRIDGE_RESTART");
+            if (!withdrawn.isEmpty() && s.generation.equals(current.message().path("generation").asText())) was.put(topic, current);
+            out.addAll(withdrawn);
+        }
+        s.suspended.putAll(was);
+        return out;
+    }
+
+    /** The last certificate NBIRTH is of this session: its clock was set back. */
+    private List<Publication> settled(String edge, EdgeState s) {
+        s.unsettled = false;
+        s.announced = null;
+        if (s.unsettledFrom != null) s.leave(s.unsettledFrom);
+        List<Publication> out = new ArrayList<>();
+        out.add(status(edge, s));
+        out.addAll(restored(s));
+        return out;
+    }
+
+    private List<Publication> handle(String topic, SparkplugBPayload payload) {
         if (topic.startsWith(CERTIFICATES)) return certificate(topic.substring(CERTIFICATES.length()), payload);
         String[] p = topic.split("/");
         if (p.length < 4 || !"spBv1.0".equals(p[0]) || !group.equals(p[1])) return List.of();
@@ -363,7 +416,14 @@ public final class JsonBridgeCore {
         switch (type) {
             case "NBIRTH": return nbirth(edge, payload);
             case "NDEATH": return ndeath(edge, payload);
-            case "DBIRTH": case "NDATA": case "DDATA": case "DDEATH": return sequenced(edge, type, device, payload);
+            case "DBIRTH": case "NDATA": case "DDATA": case "DDEATH":
+                EdgeState s = edges.get(edge);
+                if (s == null) {   // its certificates may still come, or its NBIRTH
+                    s = placeholder();
+                    edges.put(edge, s);
+                }
+                if (s != null) s.arrived(new Pending(type, device, payload, clock.getAsLong()), windowMessages);
+                return sequenced(edge, type, device, payload);
             default: return List.of();
         }
     }
@@ -373,9 +433,15 @@ public final class JsonBridgeCore {
      * that has waited {@code recoveryMillis} for its certificate as overdue; call periodically (the MQTT wrapper does).
      */
     public synchronized List<Publication> tick() {
-        List<Publication> out = new ArrayList<>();
+        List<Publication> all = new ArrayList<>();
         for (Map.Entry<String, EdgeState> e : edges.entrySet()) {
+            List<Publication> out = new ArrayList<>();
+            if (e.getValue().announced != null && clock.getAsLong() - e.getValue().announcedAt >= (e.getValue().unsettled ? UNSETTLED_MILLIS : windowMillis)) {
+                out.addAll(suspectReset(e.getKey(), e.getValue()));   // the live NBIRTH was lost
+            }
             out.addAll(expire(e.getKey(), e.getValue()));
+            out.addAll(waitedTooLong(e.getValue()));
+            out.addAll(suspend(e.getKey(), e.getValue()));
             out.addAll(vanish(e.getValue()));
             EdgeState s = e.getValue();
             if (s.recoverySince >= 0 && !s.recoveryOverdue && clock.getAsLong() - s.recoverySince >= recoveryMillis) {
@@ -383,8 +449,9 @@ public final class JsonBridgeCore {
                 out.add(status(e.getKey(), s));
             }
             if (s.statusPending && clock.getAsLong() - s.statusAt >= STATUS_INTERVAL_MILLIS) out.add(status(e.getKey(), s));
+            all.addAll(s.unsettled ? unsettled(s, out) : out);
         }
-        return out;
+        return all;
     }
 
     /** The edge starts waiting for its certificate NBIRTH (or a live NBIRTH). */
@@ -405,10 +472,7 @@ public final class JsonBridgeCore {
      */
     private List<Publication> sequenced(String edge, String type, String device, SparkplugBPayload payload) {
         EdgeState s = edges.get(edge);
-        if (s == null && ("DBIRTH".equals(type) || "DDEATH".equals(type))) {   // its certificates may still come
-            s = placeholder();
-            edges.put(edge, s);
-        }
+        if (s != null && s.expectedSeq < 0) waited(s, payload);
         if (s == null || !s.online || s.awaitingCertificate) {   // no accepted birth: reject
             if (s != null && s.acceptCertificates) {
                 seen(s, payload);
@@ -420,11 +484,14 @@ public final class JsonBridgeCore {
             if (data && (s == null || s.recoverySince < 0)) return dataWithoutBirth(edge, s);   // a recovery reports itself
             return List.of();
         }
+        if (ofReplaced(s, type, device, payload)) return List.of();
+        if (s.announced != null && (!sentBefore(payload, s.announcedFirst) || payload.getTimestamp() != null && firstOf(payload, s.announcedFirst) && !toCome(s.seqToCome(), payload))) return List.of();   // of the session whose NBIRTH is to come: nbirth() takes it
         if (ofOlderSession(s, payload)) return olderSession(edge, s, type, device, payload);
         if (s.olderNbirth != null && s.olderFollows) return beforeSession(edge, s);   // it cannot be told yet which of the two sent it
         List<Publication> out = new ArrayList<>();
         if (s.boundary != null && payload.getTimestamp() != null) {
-            boolean before = payload.getTimestamp().before(s.boundary);
+            boolean before = payload.getTimestamp().before(s.boundary) && !stampedBeforeNbirth(s, payload);
+            if (before && s.confirmed && !s.awaitingData && s.expectedSeq >= 0) return early(edge, s, type, device, payload);
             if (!before) {
                 s.beforeSince = -1;
                 s.passedOver.clear();
@@ -439,6 +506,7 @@ public final class JsonBridgeCore {
             }
             if (before) {   // they go on: the edge's clock was set back
                 s.boundary = null;
+                s.clockChanged = true;
                 s.beforeSince = -1;
                 s.expectedSeq = -1;
                 s.pending.clear();
@@ -461,22 +529,51 @@ public final class JsonBridgeCore {
             return out;
         }
         int seq = (int) (payload.getSeq() & 0xFF);
-        if (s.expectedSeq < 0) s.expectedSeq = seq;   // baseline from live DATA, not from the certificate's seq
+        if (s.expectedSeq < 0) {
+            s.expectedSeq = seq;   // baseline from live DATA, not from the certificate's seq
+            s.current = null;
+            if (missedWhileWaiting(s, seq)) out.addAll(unseen(edge, s));
+            s.unbroken = !s.gapDeclared && s.certNbirth != null && s.certNbirth.getSeq() != null && seq == (int) ((s.certNbirth.getSeq() + 1) & 0xFF);
+        }
         int distance = (seq - s.expectedSeq) & 0xFF;
+        if (distance >= 128 && behindGoOn(s, seq)) {
+            s.lastApplied = null;   // of the session before, like all that was applied
+            s.followedTo = null;
+            out.addAll(suspectReset(edge, s));
+            return out;
+        }
+        if (distance < 128 && ofNextSession(s, seq, payload)) return out;   // nbirth() takes it when its NBIRTH comes
+        Pending held = distance < 128 ? s.pending.get(seq) : null;
+        if (held != null && !LOST.equals(held.type()) && ofEither(s, held.payload())) {   // a second one with its seq: one is of the session before
+            if (ofEither(s, payload)) {
+                s.pending.put(seq, new Pending(LOST, device, new SparkplugBPayload(payload.getTimestamp(), List.of(), payload.getSeq(), null, null), held.arrivedAt()));
+                return out;
+            }
+            s.pending.remove(seq);
+        }
+        if (distance == 0 && (doubtful(s, seq, payload) || ofEither(s, payload))) {
+            s.pending.put(seq, new Pending(type, device, payload, clock.getAsLong()));
+            return out;
+        }
         if (distance == 0) {
-            s.lastApplied = payload;
+            s.behindRun = 0;
+            out.addAll(notEarly(s));   // the session goes on without them
+            s.pending.remove(seq);
+            s.applied(payload);
+            s.lastAppliedAt = clock.getAsLong();
             out.addAll(apply(edge, type, device, payload));
             s.expectedSeq = (seq + 1) & 0xFF;
+            s.seqKnown = s.expectedSeq;
             out.addAll(drain(edge, s));
         } else if (resetSuspected(seq, distance)) {
             out.addAll(suspectReset(edge, s));
             if (!NODE.equals(device)) hold(s, type, device, payload);
             if ("DBIRTH".equals(type)) out.addAll(declaredAgain(edge, s, device, payload));
-        } else if (distance < 128 && !s.pending.containsKey(seq)) {
+        } else if (distance < 128 && (!s.pending.containsKey(seq) || LOST.equals(s.pending.get(seq).type()))) {
             s.pending.put(seq, new Pending(type, device, payload, clock.getAsLong()));
             if ("DBIRTH".equals(type)) out.addAll(declaredAgain(edge, s, device, payload));   // it may never be applied
-            if (s.pending.size() > windowMessages) out.addAll(gap(edge, s));
-        } else if (distance >= 128 && s.certNbirth != null) {
+            if (s.pending.size() > windowMessages) out.addAll(goOn(edge, s));
+        } else if (distance >= 128) {
             out.addAll(late(edge, s, type, device, payload));
         } else {
             out.addAll(dropped(edge, s, type, device, payload));
@@ -485,8 +582,8 @@ public final class JsonBridgeCore {
     }
 
     /**
-     * A message behind the expected seq in a session known from its certificate: the first live message took the baseline
-     * and may have overtaken it. Its values are not current, but a birth or death newer than what is known still counts, and what was
+     * A message behind the expected seq: its gap was declared, or the first live message after a recovery took the baseline
+     * and had overtaken it. Its values are not current, but a birth or death newer than what is known still counts, and what was
      * published with the names before it is withdrawn.
      */
     private List<Publication> late(String edge, EdgeState s, String type, String device, SparkplugBPayload payload) {
@@ -498,14 +595,14 @@ public final class JsonBridgeCore {
     private List<Publication> dropped(String edge, EdgeState s, String type, String device, SparkplugBPayload payload) {
         SparkplugBPayload birth = s.births.get(device);
         boolean counts = "DBIRTH".equals(type) && payload.getTimestamp() != null && payload.getTimestamp().getTime() >= generationTime(s)
-                && (birth == null || after(payload, birth));
+                && (birth == null || after(s, payload, birth));
         return counts ? declaredAgain(edge, s, device, payload) : List.of();
     }
 
     /** Whether a birth or death was sent after what is known of the device. */
     private static boolean newer(EdgeState s, String device, SparkplugBPayload payload) {
         SparkplugBPayload live = s.lastLive.get(device), birth = s.births.get(device);
-        return payload.getTimestamp() != null && (live == null || after(payload, live)) && (birth == null || after(payload, birth));
+        return payload.getTimestamp() != null && (live == null || after(s, payload, live)) && (birth == null || after(s, payload, birth));
     }
 
     /** Applies a device's DBIRTH or DDEATH after messages that were sent later: only what it says about the device counts. */
@@ -513,7 +610,14 @@ public final class JsonBridgeCore {
         if ("DDEATH".equals(type)) return ddeath(edge, device, payload);
         if (!"DBIRTH".equals(type)) return List.of();
         Map<String, String> before = names(s, device);
+        boolean unnamed = s.unnamed.contains(device);
+        Deque<Pending> waiting = s.waiting.get(device);
         born(s, device, payload);
+        if (unnamed) s.unnamed.add(device);   // another one may be lost: its certificate still tells
+        if (waiting != null) {
+            waiting.removeIf(w -> !after(s, w.payload(), payload));
+            if (!waiting.isEmpty()) s.waiting.put(device, waiting);
+        }
         declare(s, device, payload);
         joining(s, device, payload, true);
         List<Publication> out = new ArrayList<>(declaredAgain(edge, s, device, payload));
@@ -527,6 +631,39 @@ public final class JsonBridgeCore {
         Map<String, String> names = new HashMap<>(s.aliases);
         names.keySet().removeIf(k -> !k.startsWith(device + "#"));
         return names;
+    }
+
+    /**
+     * Whether messages behind the expected seq keep coming, one after the other: late ones end soon, so the seq was taken
+     * from a message of the session before, and the edge has started again.
+     */
+    private boolean behindGoOn(EdgeState s, int seq) {
+        if (s.behindRun == 0 || seq != s.behindNext) {
+            s.behindRun = 0;
+            s.behindSince = clock.getAsLong();
+        }
+        s.behindRun++;
+        s.behindNext = (seq + 1) & 0xFF;
+        if (s.behindRun < 3 || clock.getAsLong() - s.behindSince < windowMillis) return false;
+        s.behindRun = 0;
+        return true;
+    }
+
+    /**
+     * Whether a message goes on with the seq of the session that a certificate has just ended: with the clock set back its
+     * time may fit the new session.
+     */
+    private boolean ofReplaced(EdgeState s, String type, String device, SparkplugBPayload payload) {
+        if (s.replacedSeq < 0 || !s.awaitingData || payload.getSeq() == null || (payload.getSeq() & 0xFF) != s.replacedSeq) return false;
+        long first = s.certNbirth.getSeq() == null ? 0 : s.certNbirth.getSeq();
+        SparkplugBPayload certificate = s.replacedNames.get(device);   // came before the one of the new NBIRTH
+        boolean certified = "DBIRTH".equals(type) && certificate != null && payload.getSeq().equals(certificate.getSeq())
+                && payload.getTimestamp() != null && payload.getTimestamp().equals(certificate.getTimestamp());
+        if (!certified && (clock.getAsLong() - s.replacedAt >= windowMillis || ((s.replacedSeq - first) & 0xFF) <= windowMessages)) return false;   // may be one of the first of the new session
+        s.replacedSeq = (s.replacedSeq + 1) & 0xFF;
+        s.expectedSeq = -1;   // what was applied before the certificate was of that session too
+        s.lastApplied = null;
+        return true;
     }
 
     /**
@@ -549,7 +686,6 @@ public final class JsonBridgeCore {
 
     /** Goes on with the session of the older certificate, whose clock was set back. */
     private List<Publication> olderSession(String edge, EdgeState s, String type, String device, SparkplugBPayload payload) {
-        s.clockBackUntil = Math.max(s.clockBackUntil, generationTime(s));
         String before = s.generation;
         List<Publication> out = new ArrayList<>(open(edge, s, s.olderNbirth));
         s.expectedSeq = -1;   // this message was not published yet
@@ -584,6 +720,68 @@ public final class JsonBridgeCore {
     }
 
     /**
+     * A message older than the NBIRTH of a session that is followed live: a late one of the session before, which must not
+     * take the place of this session's message with the same seq, or the edge's clock was set back. It waits: this session's
+     * next message ends it ({@link #notEarly}), and when such
+     * messages have come for {@link #CLOCK_CHANGE_MILLIS} the clock was set back and all of them count.
+     */
+    private List<Publication> early(String edge, EdgeState s, String type, String device, SparkplugBPayload payload) {
+        long now = clock.getAsLong();
+        if (s.early.isEmpty()) s.earlySince = now;
+        if (s.early.size() >= MAX_EARLY) return suspectReset(edge, s);   // some would be lost unseen
+        s.early.add(new Pending(type, device, payload, now));
+        if (now - s.earlySince < CLOCK_CHANGE_MILLIS) return List.of();
+        List<Pending> all = List.copyOf(s.early);
+        List<Publication> out = new ArrayList<>(notEarly(s));
+        s.boundary = null;
+        s.clockChanged = true;
+        for (Pending w : all) out.addAll(sequenced(edge, w.type(), w.device(), w.payload()));
+        return out;
+    }
+
+    /** The early messages wait no longer, and the values {@link #suspend} withdrew are the current ones after all. */
+    private List<Publication> notEarly(EdgeState s) {
+        s.early.clear();
+        return restored(s);
+    }
+
+    private List<Publication> restored(EdgeState s) {
+        List<Publication> out = new ArrayList<>();
+        s.suspended.forEach((topic, was) -> {
+            s.values.put(topic, was);
+            out.add(Publication.retained(topic, write(was.message())));
+        });
+        s.suspended.clear();
+        return out;
+    }
+
+    /** Nothing has come since an early message that may be this session's next one: until then its values are not known to be current. */
+    private List<Publication> suspend(String edge, EdgeState s) {
+        if (s.early.isEmpty() || !s.suspended.isEmpty() || clock.getAsLong() - s.earlySince < CLOCK_CHANGE_MILLIS) return List.of();
+        Map<String, Value> was = new LinkedHashMap<>();
+        List<Publication> out = new ArrayList<>();
+        for (Pending w : s.early) {
+            Long seq = w.payload().getSeq();
+            if (seq != null && ((seq - s.expectedSeq) & 0xFF) > windowMessages) continue;   // not of this session
+            Set<String> topics = new HashSet<>();
+            for (Metric m : w.payload().getMetrics()) {
+                String name = m.getName() != null && !m.getName().isEmpty() ? m.getName() : s.aliases.get(w.device() + "#" + m.getAlias());
+                if (name != null) topics.add(valueTopic(edge, w.device(), name));
+            }
+            for (Map.Entry<String, Value> v : new ArrayList<>(s.values.entrySet())) {
+                boolean concerned = w.type().endsWith("DATA") ? topics.contains(v.getKey()) : w.device().equals(v.getValue().device());
+                if (!concerned || was.containsKey(v.getKey())) continue;
+                Value current = v.getValue();   // the entry changes with the map
+                List<Publication> withdrawn = staleOne(s, v.getKey(), "SEQ_GAP");
+                if (!withdrawn.isEmpty()) was.put(v.getKey(), current);
+                out.addAll(withdrawn);
+            }
+        }
+        s.suspended.putAll(was);
+        return out;
+    }
+
+    /**
      * A live DBIRTH or DDEATH of an edge that waits for its certificate NBIRTH: held until the session is known, and
      * then applied like a DBIRTH certificate. It is newer than any certificate the broker had when it arrived.
      * A DBIRTH without a time could belong to an earlier session and is not held; a DDEATH without one is (fail closed).
@@ -591,7 +789,12 @@ public final class JsonBridgeCore {
     private static void hold(EdgeState s, String type, String device, SparkplugBPayload payload) {
         SparkplugBPayload held = s.lastLive.get(device);
         Date at = payload.getTimestamp();
-        if (held != null && at != null && held.getTimestamp() != null && after(held, payload)) return;   // late: a newer one is held
+        boolean sameTopic = "DBIRTH".equals(type) && !s.heldDeaths.contains(device) && !s.deadDevices.contains(device);   // then it was sent later, whatever its stamp
+        if (held != null && at != null && held.getTimestamp() != null && !sameTopic) {
+            // of the two stamped together the later one is no message of a next session when it is the DDEATH: that needs a DBIRTH first
+            boolean deathLast = "DDEATH".equals(type) ? at.after(held.getTimestamp()) : held.getTimestamp().after(at);
+            if (deathLast && closeBy(held, payload) ? ahead(held, payload) : after(held, payload)) return;   // late: a newer one is held
+        }
         if ("DBIRTH".equals(type) && at == null) {
             s.certDbirths.remove(device);   // the names held before it may no longer hold
             s.lastLive.put(device, payload);   // and no certificate can be told to be newer
@@ -620,6 +823,7 @@ public final class JsonBridgeCore {
         while (at > 0 && birth.getTimestamp() != null && all.get(at - 1).getTimestamp() != null && !after(birth, all.get(at - 1))) at--;
         if (at < all.size() && !after(all.get(at), birth)) return;
         all.add(at, birth);
+        if (all.size() > MAX_BIRTHS) all.remove(0);
         births.put(device, new ArrayDeque<>(all));
     }
 
@@ -632,8 +836,49 @@ public final class JsonBridgeCore {
     private static boolean after(SparkplugBPayload p, SparkplugBPayload other) {
         Date a = p.getTimestamp(), b = other.getTimestamp();
         if (a == null || b == null) return true;
+        if (stampedTogether(p, other)) return ahead(p, other);
         if (!a.equals(b) || p.getSeq() == null || other.getSeq() == null) return a.after(b);
         return ahead(p, other);
+    }
+
+    /** {@link #after(SparkplugBPayload, SparkplugBPayload)}; two that were sent since the NBIRTH of a session that is followed live are of that session. */
+    private static boolean after(EdgeState s, SparkplugBPayload p, SparkplugBPayload other) {
+        boolean live = s.online && s.confirmed && !s.awaitingData && !s.awaitingCertificate && generationTime(s) != Long.MIN_VALUE;
+        return live && since(s, p) && since(s, other) && closeBy(p, other) ? ahead(p, other) : after(p, other);
+    }
+
+    private static boolean since(EdgeState s, SparkplugBPayload p) {
+        Date nbirth = new Date(generationTime(s));
+        return !sentBefore(p, nbirth) || p.getTimestamp() != null && firstOf(p, nbirth);
+    }
+
+    /** Close by seq and by time: the edge may have stamped the two in another order than it numbered them, so seq tells. */
+    private static boolean closeBy(SparkplugBPayload p, SparkplugBPayload other) {
+        if (p.getSeq() == null || other.getSeq() == null || Math.abs(p.getTimestamp().getTime() - other.getTimestamp().getTime()) > STAMP_MILLIS) return false;
+        long distance = (p.getSeq() - other.getSeq()) & 0xFF;
+        return distance != 0 && Math.min(distance, 256 - distance) <= DEFAULT_WINDOW_MESSAGES;
+    }
+
+    /** {@link #closeBy}, but not when the one stamped later is among the first of its session: the other may be of the session before. */
+    private static boolean stampedTogether(SparkplugBPayload p, SparkplugBPayload other) {
+        return closeBy(p, other) && ((p.getTimestamp().after(other.getTimestamp()) ? p : other).getSeq() & 0xFF) > STAMP_MILLIS;
+    }
+
+    /** The next message after an NBIRTH, stamped just before it, unless the session before still has one with this seq to come. */
+    private boolean stampedBeforeNbirth(EdgeState s, SparkplugBPayload payload) {
+        return payload.getSeq() != null && payload.getSeq() == s.expectedSeq && s.expectedSeq > 0 && s.expectedSeq <= STAMP_MILLIS
+                && s.boundary.getTime() - payload.getTimestamp().getTime() <= STAMP_MILLIS
+                && !toCome(s.seqBefore, payload);
+    }
+
+    /** Stamped in the millisecond of the NBIRTH, with a seq that the session before may have sent as well: it waits for another one with that seq. */
+    private boolean ofEither(EdgeState s, SparkplugBPayload payload) {
+        return s.boundary != null && s.boundary.equals(payload.getTimestamp()) && toCome(s.seqBefore, payload);
+    }
+
+    /** Whether a session that goes on with this seq may have sent the message; one of which no seq is known may. */
+    private boolean toCome(int seq, SparkplugBPayload payload) {
+        return seq != NO_SEQ && (seq < 0 || ((payload.getSeq() - seq) & 0xFF) <= windowMessages);
     }
 
     /**
@@ -653,7 +898,10 @@ public final class JsonBridgeCore {
         s.awaitingCertificate = true;
         s.acceptCertificates = true;
         s.pending.clear();
+        Set<Long> ended = s.unsettled ? Set.copyOf(s.heldNdeaths) : Set.of();   // it may be the last session's
+        if (s.unsettled) s.proven = false;   // the certificate that decides may be of before this NBIRTH: its session may still come back
         s.forgetDevices();
+        s.heldNdeaths.addAll(ended);
         certificateRequests.add(edge);
         startRecovery(s);
         List<Publication> out = new ArrayList<>();
@@ -670,15 +918,49 @@ public final class JsonBridgeCore {
     private List<Publication> certificate(String rest, SparkplugBPayload payload) {
         String[] p = rest.split("/");
         if (p.length < 4 || !"spBv1.0".equals(p[0]) || !group.equals(p[1])) return List.of();
+        certificates = true;
+        if (!"DBIRTH".equals(p[2]) || p.length < 5 || p[4].startsWith("_")) return certificate(p, payload);
+        EdgeState s = edges.computeIfAbsent(p[3], k -> placeholder());
+        if (payload.getTimestamp() != null) s.named.put(p[4], payload);   // a topic keeps its order: the last one is the newest
+        SparkplugBPayload awaited = s.uncertified.get(p[4]);
+        // After a gap a later one than the one that is waited for: that one is lost, and so may the DBIRTH of this one be.
+        boolean next = awaited != null && s.gapDeclared && !s.clockChanged && payload.getTimestamp() != null && after(s, payload, awaited);
+        if (next || same(awaited, payload)) s.uncertified.remove(p[4]);
+        // It may have been on its way before the gap, and not be the last: ask once more. Without a seq or a time any second one counts.
+        SparkplugBPayload first = s.unnamed.contains(p[4]) ? s.confirming.put(p[4], payload) : payload;
+        boolean before = first == null || first != payload && !same(first, payload) && payload.getSeq() != null && payload.getTimestamp() != null;
+        if (before) certificateRequests.add(p[3]);
+        List<Publication> out = new ArrayList<>(certificate(p, payload));
+        if (!before && !s.uncertified.containsKey(p[4])) out.addAll(named(p[3], s, p[4]));   // else it is of a birth before the last live one
+        return out;
+    }
+
+    private List<Publication> certificate(String[] p, SparkplugBPayload payload) {
         String type = p[2], edge = p[3];
         EdgeState s = edges.get(edge);
         // After the first live message a DBIRTH certificate is still taken when the session came from a certificate too:
         // the broker sends the certificates one by one, and the device may not be born live again for a long time.
         // The same goes for the NBIRTH of a newer session: the broker may first have sent the one of the session before.
+        if (s != null && s.unsettled && "NBIRTH".equals(type) && payload.getTimestamp() != null) {
+            if (payload.getTimestamp().getTime() == generationTime(s)) return settled(edge, s);
+            if (payload.getTimestamp().equals(s.announced)) {   // the late NBIRTH was of a session before it
+                List<Publication> out = suspectReset(edge, s);
+                out.addAll(certificate(p, payload));
+                return out;
+            }
+        }
         boolean late = s != null && s.online && !s.awaitingCertificate && s.certNbirth != null
                 && ("DBIRTH".equals(type) || payload.getTimestamp() != null && payload.getTimestamp().getTime() != generationTime(s));
         if (s != null && !s.acceptCertificates && !late) {
-            return "DBIRTH".equals(type) && p.length >= 5 ? dropped(edge, s, type, p[4], payload) : List.of();
+            if ("NBIRTH".equals(type) && payload.getTimestamp() != null && payload.getTimestamp().getTime() > generationTime(s)
+                    && generationTime(s) != Long.MIN_VALUE && !s.left.contains(generation(edge, payload)) && (s.announced == null || payload.getTimestamp().after(s.announced))) {
+                if (s.announced == null) s.announcedFirst = payload.getTimestamp();
+                s.announced = payload.getTimestamp();   // its live NBIRTH is still under way, or lost
+                s.announcedAt = clock.getAsLong();
+            }
+            if (!"DBIRTH".equals(type) || p.length < 5) return List.of();
+            if (s.gapDeclared) lostBirth(s, p[4], payload);
+            return dropped(edge, s, type, p[4], payload);
         }
         if (s == null) {
             s = placeholder();
@@ -687,14 +969,13 @@ public final class JsonBridgeCore {
         if ("DBIRTH".equals(type) && p.length >= 5 && !p[4].startsWith("_")) {
             s.lastCertificate.put(p[4], payload);
             SparkplugBPayload live = s.lastLive.get(p[4]), awaited = s.uncertified.get(p[4]);
-            if (same(awaited, payload)) s.uncertified.remove(p[4]);
-            else if (awaited != null) return dropped(edge, s, type, p[4], payload);   // of a birth before the live one, unless its own never comes
+            if (awaited != null) return dropped(edge, s, type, p[4], payload);   // of a birth before the live one, unless its own never comes
             if (same(live, payload)) {
                 // The certificate of the live DBIRTH: those that came before it on this topic are of births before it.
                 for (var births : List.of(s.certDbirths, s.ahead)) births.getOrDefault(p[4], new ArrayDeque<>()).removeIf(b -> b != live);
                 return List.of();
             }
-            if (live != null && (payload.getTimestamp() == null || live.getTimestamp() == null || !after(payload, live))) {
+            if (live != null && (payload.getTimestamp() == null || live.getTimestamp() == null || !after(s, payload, live))) {
                 // not of the birth that is known, but the device may have been born and have died in this session
                 boolean diedSince = s.deadDevices.contains(p[4]) && s.certNbirth != null && payload.getTimestamp() != null
                         && payload.getTimestamp().getTime() >= generationTime(s);
@@ -705,8 +986,8 @@ public final class JsonBridgeCore {
                 for (var births : List.of(s.certDbirths, s.ahead)) births.getOrDefault(p[4], new ArrayDeque<>()).removeIf(b -> b != live);
                 return List.of();
             }
-            if (live != null && known != null && !after(payload, known)) return List.of();
-            boolean earlier = known != null && !after(payload, known);
+            if (live != null && known != null && !after(s, payload, known)) return List.of();
+            boolean earlier = known != null && !after(s, payload, known);
             s.heldDeaths.remove(p[4]);
             if (payload.getTimestamp() != null) {   // their arrival orders them, whatever the clock did
                 for (var births : List.of(s.certDbirths, s.ahead)) {
@@ -751,9 +1032,30 @@ public final class JsonBridgeCore {
             s.confirmed = false;   // a newer session, not known to be online
         }
         if (!generation.equals(s.generation)) {   // a newer session than the one the bridge knew
+            // One known from a certificate only may have ended before: then what was applied is of the new session.
+            s.replacedSeq = s.bornNow && s.confirmed && s.online && !s.awaitingCertificate && !s.awaitingData ? s.expectedSeq : -1;
+            s.replacedAt = clock.getAsLong();
+            s.replacedNames = new HashMap<>(s.named);
+            long first = payload.getSeq() == null ? 0 : payload.getSeq();
+            if (s.replacedSeq >= 0 && ((s.replacedSeq - first) & 0xFF) > windowMessages) {   // what was applied is of the session before, whatever its time
+                s.lastSeen = null;
+                s.lastApplied = null;
+            }
+            s.seqBefore = s.seqToCome();
+            s.seqKnown = -1;
+            s.current = null;
+            s.prior = null;
             if (s.generation != null && s.proven) s.leave(s.generation);
             s.generation = generation;
-            s.boundary = payload.getTimestamp();
+            s.clockChanged = false;
+            s.early.clear();
+            s.unbroken = false;
+            s.knowNames();
+            s.lastData.clear();
+            s.gapDeclared = false;
+            s.followedTo = null;
+            s.bornLive = false;
+            s.bornNow = false;
             s.passedOver.clear();
             s.beforeSince = -1;
             s.proven = false;
@@ -770,30 +1072,35 @@ public final class JsonBridgeCore {
             }
             candidates(s);
         }
+        // What was applied before a reconnect is known to be of this session too: nothing older than it is news.
+        if (!s.clockChanged) s.boundary = s.followedTo != null && !sentBefore(s.followedTo, payload.getTimestamp()) ? s.followedTo.getTimestamp() : payload.getTimestamp();
         Object definition = definition(payload);
         s.definitionSha256 = definition == null ? null : sha256(definition);
         boolean wasBlocked = s.blocked;
         judge(edge, s, definition);
+        if (!s.online) s.confirmed = false;   // a certificate does not tell that the edge is online
         s.online = true;
         // Go on after this session's messages that came before its certificate. The expected seq and the reorder window
         // are this session's already if the last message applied in order was.
         if (s.awaitingCertificate || s.lastApplied == null || sentBefore(s.lastApplied, payload.getTimestamp())) {
+            int previousSeq = s.expectedSeq;
             boolean seen = s.lastSeen != null && !sentBefore(s.lastSeen, payload.getTimestamp());
             s.expectedSeq = seen ? (int) ((s.lastSeen.getSeq() + 1) & 0xFF) : -1;
-            for (Pending w : s.pending.values()) {   // passed over: only what they say about a device still counts
+            for (Pending w : inOrder(s.pending, previousSeq)) {   // passed over: only what they say about a device still counts
                 if (!sentBefore(w.payload(), payload.getTimestamp()) && !NODE.equals(w.device())) hold(s, w.type(), w.device(), w.payload());
             }
             s.pending.clear();
         } else {
             s.pending.values().removeIf(w -> sentBefore(w.payload(), payload.getTimestamp()));
         }
+        boolean missed = s.expectedSeq >= 0 && missedWhileWaiting(s, s.expectedSeq);
         s.awaitingCertificate = false;
         s.awaitingData = true;
         endRecovery(s);
         s.certNbirth = payload;
         declare(s, NODE, payload);
         applyCertificateDbirths(s);
-        List<Publication> out = new ArrayList<>();
+        List<Publication> out = missed ? unseen(edge, s) : new ArrayList<>();
         out.add(status(edge, s));
         if (s.blocked && !wasBlocked) out.addAll(stale(s, null, "DIGEST_MISMATCH", false));
         else out.addAll(stale(s, null, "BRIDGE_RESTART", true));   // LIVE only when this session is newer than the one followed so far
@@ -810,12 +1117,36 @@ public final class JsonBridgeCore {
         return out;
     }
 
+    private static List<Pending> inOrder(Map<Integer, Pending> pending, int from) {
+        return pending.entrySet().stream().sorted(java.util.Comparator.comparingInt(e -> (e.getKey() - from) & 0xFF)).map(Map.Entry::getValue).toList();
+    }
+
+    /** Notes the seq of a message that came before the session was known: at most half a round of them. */
+    private static void waited(EdgeState s, SparkplugBPayload payload) {
+        if (payload.getSeq() == null) return;
+        int seq = (int) (payload.getSeq() & 0xFF);
+        s.waited.keySet().removeIf(q -> ((seq - q) & 0xFF) > 128 && ((q - seq) & 0xFF) > DEFAULT_WINDOW_MESSAGES);
+        s.waited.put(seq, payload);
+    }
+
+    /** Whether one of the session is missing between those that came before it was known and the first one after that. */
+    private static boolean missedWhileWaiting(EdgeState s, int seq) {
+        long nbirth = generationTime(s);
+        s.waited.remove(seq);
+        s.waited.values().removeIf(p -> p.getTimestamp() != null && p.getTimestamp().getTime() < nbirth);
+        int here = 0;
+        while (here < s.waited.size() && s.waited.containsKey((seq - here - 1) & 0xFF)) here++;
+        boolean missed = here < s.waited.size();
+        s.waited.clear();
+        return missed;
+    }
+
     private static void seen(EdgeState s, SparkplugBPayload payload) {
         if (payload.getSeq() != null && (s.lastSeen == null || after(payload, s.lastSeen))) s.lastSeen = payload;
     }
 
     /** A newer session is found in the certificates: keeps the device births and deaths that were sent after its NBIRTH. */
-    private static void carryBirths(EdgeState s, Date nbirth) {
+    private void carryBirths(EdgeState s, Date nbirth) {
         Set<String> dead = new HashSet<>(s.deadDevices);
         s.deadDevices.clear();
         for (String device : dead) {
@@ -827,8 +1158,25 @@ public final class JsonBridgeCore {
         }
         s.births.clear();
         s.ahead.forEach((device, births) -> {
-            if (births.removeIf(b -> sentBefore(b, nbirth)) && births.isEmpty()) s.deadDevices.add(device);   // not born in this session
+            if (births.removeIf(b -> sentBefore(b, nbirth) && (b.getTimestamp() == null || nbirth == null || !firstOf(b, nbirth))) && births.isEmpty()) s.deadDevices.add(device);   // not born in this session
+            doubt(s, device, births, nbirth);
         });
+    }
+
+    private static boolean sentEarlier(SparkplugBPayload p, SparkplugBPayload other) {
+        return p.getTimestamp() != null && other.getTimestamp() != null && p.getTimestamp().before(other.getTimestamp());
+    }
+
+    /** A birth stamped just before the NBIRTH may be of the session before: its certificate must come again. */
+    private void doubt(EdgeState s, String device, Deque<SparkplugBPayload> births, Date nbirth) {
+        if (births.isEmpty() || !sentBefore(births.peekLast(), nbirth) || births.peekLast().getTimestamp() == null || same(s.sure.get(device), births.peekLast())) return;
+        s.unnamed.add(device);
+        certificateRequests.add(s.generation.substring(0, s.generation.lastIndexOf('@')));
+    }
+
+    /** One of the first messages after an NBIRTH, stamped just before it. */
+    private static boolean firstOf(SparkplugBPayload p, Date nbirth) {
+        return p.getSeq() != null && p.getSeq() > 0 && p.getSeq() <= STAMP_MILLIS && nbirth.getTime() - p.getTimestamp().getTime() <= STAMP_MILLIS;
     }
 
     private static boolean sentBefore(SparkplugBPayload p, Date nbirth) {
@@ -853,11 +1201,14 @@ public final class JsonBridgeCore {
      */
     private static void bornBefore(EdgeState s, String device, SparkplugBPayload payload) {
         Deque<SparkplugBPayload> births = s.ahead.getOrDefault(device, new ArrayDeque<>());
+        for (SparkplugBPayload last : List.copyOf(births)) {   // sent after this one, so after those before it too
+            if (order(s, payload, last) == 1) while (births.peekFirst() != last) births.removeFirst();
+        }
         while (!births.isEmpty()) {
             SparkplugBPayload birth = births.peekFirst();
             boolean known = s.births.containsKey(device) || s.deadDevices.contains(device);
-            int order = order(payload, birth);
-            if (order < 0 || order == 0 && known) return;
+            int order = order(s, payload, birth);
+            if (order < 0 || order == 0 && known || order == UNDECIDED) return;
             births.removeFirst();
             if (order == CLOCK_SET_BACK && known) continue;   // of before the change: says nothing against what came after it
             if (order == CLOCK_SET_BACK) s.doubted.add(device);
@@ -872,13 +1223,22 @@ public final class JsonBridgeCore {
     /**
      * DATA against a birth certificate: negative when it was sent before the birth, positive when after, 0 when neither
      * time nor seq tells. {@link #CLOCK_SET_BACK}: later by seq but earlier by time, so the clock was set back in between,
-     * in this session or before it.
+     * in this session or before it. {@link #UNDECIDED}: the birth may as well be of the next session.
      */
-    private static int order(SparkplugBPayload data, SparkplugBPayload birth) {
+    private static int order(EdgeState s, SparkplugBPayload data, SparkplugBPayload birth) {
         Date a = data.getTimestamp(), b = birth.getTimestamp();
         int time = a == null || b == null ? 0 : a.compareTo(b);
         long ahead = data.getSeq() == null || birth.getSeq() == null ? 0 : (data.getSeq() - birth.getSeq()) & 0xFF;
         int seq = ahead == 0 ? 0 : ahead < 128 ? 1 : -1;
+        if (a != null && b != null && Math.abs(a.getTime() - b.getTime()) <= STAMP_MILLIS && (time == 0 || closeBy(data, birth))) {
+            // Stamped together, so seq tells, unless this one or the one applied before it has a later seq but was sent
+            // before the birth: then the birth is of the next session. Within what stamps are off nothing tells.
+            SparkplugBPayload prior = s.prior;
+            if (seq > 0 && prior != null && prior.getTimestamp() != null && prior.getTimestamp().before(b) && !ahead(birth, prior)) {
+                return b.getTime() - prior.getTimestamp().getTime() > STAMP_MILLIS ? -1 : UNDECIDED;
+            }
+            return seq > 0 && time < 0 ? UNDECIDED : seq;
+        }
         if (time < 0 && seq > 0) return CLOCK_SET_BACK;
         return time != 0 ? time : seq;
     }
@@ -886,6 +1246,8 @@ public final class JsonBridgeCore {
     /** A live DBIRTH or DDEATH was applied: a certificate that is not newer says nothing any more. */
     private static void live(EdgeState s, String device, SparkplugBPayload payload) {
         s.lastLive.put(device, payload);
+        s.unnamed.remove(device);
+        s.waiting.remove(device);
         s.forgetDeath(device);
         s.ahead.getOrDefault(device, new ArrayDeque<>()).removeIf(birth -> notAhead(birth, payload));
     }
@@ -899,7 +1261,8 @@ public final class JsonBridgeCore {
         for (var births : List.of(s.certDbirths, s.ahead)) {
             for (SparkplugBPayload b : births.getOrDefault(device, new ArrayDeque<>())) here |= same(b, payload);
         }
-        if (same(s.lastCertificate.get(device), payload)) {   // it came just before: the others are of births before it
+        if (same(s.lastCertificate.get(device), payload) || same(s.named.get(device), payload)) {   // it came just before: the others are of births before it
+            here = true;
             for (var births : List.of(s.certDbirths, s.ahead)) births.getOrDefault(device, new ArrayDeque<>()).removeIf(b -> !same(b, payload));
         }
         if (here) s.uncertified.remove(device);
@@ -907,7 +1270,7 @@ public final class JsonBridgeCore {
     }
 
     private static boolean same(SparkplugBPayload a, SparkplugBPayload b) {
-        return a != null && b != null && a.getSeq() != null && a.getSeq().equals(b.getSeq())
+        return a != null && b != null && java.util.Objects.equals(a.getSeq(), b.getSeq())
                 && a.getTimestamp() != null && a.getTimestamp().equals(b.getTimestamp());
     }
 
@@ -932,12 +1295,13 @@ public final class JsonBridgeCore {
                     return passed;
                 });
             }
-            e.getValue().removeIf(b -> nbirthTime != null && b.getTimestamp() != null && b.getTimestamp().before(nbirthTime));
+            e.getValue().removeIf(b -> nbirthTime != null && b.getTimestamp() != null && b.getTimestamp().before(nbirthTime) && !firstOf(b, nbirthTime));
             if (had && e.getValue().isEmpty() && !s.births.containsKey(device) && s.ahead.getOrDefault(device, new ArrayDeque<>()).isEmpty()) {
                 s.deadDevices.add(device);   // an earlier session's DBIRTH: this session has not born the device
                 continue;
             }
             for (SparkplugBPayload b : e.getValue()) queue(s.ahead, device, b);
+            doubt(s, device, e.getValue(), nbirthTime);
         }
         s.certDbirths.clear();
         s.deaths.forEach((device, death) -> {
@@ -955,49 +1319,210 @@ public final class JsonBridgeCore {
         if (s.pending.isEmpty() || s.beforeSince >= 0 && now - s.beforeSince < CLOCK_CHANGE_MILLIS) return List.of();   // which session goes on?
         long oldest = s.pending.values().stream().mapToLong(Pending::arrivedAt).min().getAsLong();
         if (now - oldest < windowMillis) return List.of();
-        List<Publication> out = gap(edge, s);
+        List<Publication> out = goOn(edge, s);
         if (s.beforeSince >= 0) out.addAll(stale(s, null, "BRIDGE_RESTART", true));   // no message of this session since
         return out;
     }
 
+    /**
+     * Seq and time disagree by more than the reorder window: a message that waits comes after this one by seq but was sent long
+     * before it, so this one is of the next session, whose NBIRTH is still under way. One of the next session that waits already goes.
+     */
+    private boolean ofNextSession(EdgeState s, int seq, SparkplugBPayload payload) {
+        s.pending.values().removeIf(w -> !LOST.equals(w.type()) && position(s, w) < ((seq - s.expectedSeq) & 0xFF) && sentLongBefore(payload, w.payload()));
+        return s.pending.values().stream().anyMatch(w -> !LOST.equals(w.type()) && position(s, w) > ((seq - s.expectedSeq) & 0xFF) && sentLongBefore(w.payload(), payload));
+    }
+
+    private boolean sentLongBefore(SparkplugBPayload p, SparkplugBPayload other) {
+        return sentEarlier(p, other) && other.getTimestamp().getTime() - p.getTimestamp().getTime() > windowMillis;
+    }
+
+    private static int position(EdgeState s, Pending w) {
+        return (int) ((w.payload().getSeq() - s.expectedSeq) & 0xFF);
+    }
+
+    /** They disagree by less, but by more than stamps do: it may be of either session, so it waits for an NBIRTH like for a gap. */
+    private static boolean doubtful(EdgeState s, int seq, SparkplugBPayload payload) {
+        return s.pending.values().stream().anyMatch(w -> !LOST.equals(w.type()) && position(s, w) > ((seq - s.expectedSeq) & 0xFF) && sentEarlier(w.payload(), payload)
+                && !stampedTogether(w.payload(), payload));
+    }
+
+    /** It may be of the next session, and has not waited for that one's NBIRTH as long as for a gap. */
+    private boolean tooEarly(EdgeState s, Pending w) {
+        return clock.getAsLong() - w.arrivedAt() < windowMillis && (doubtful(s, (int) (w.payload().getSeq() & 0xFF), w.payload()) || ofEither(s, w.payload()));
+    }
+
+    /** The wait is over: goes on with the next message if it is here and only waited for an NBIRTH, else after a gap. */
+    private List<Publication> goOn(String edge, EdgeState s) {
+        Pending next = s.pending.get(s.expectedSeq);
+        if (next == null || LOST.equals(next.type())) return gap(edge, s);
+        if (!tooEarly(s, next)) {
+            List<Publication> out = new ArrayList<>(notEarly(s));   // the session goes on
+            out.addAll(drain(edge, s));
+            return out;
+        }
+        if (s.pending.size() <= windowMessages) return List.of();
+        s.pending.remove(s.expectedSeq);   // no room to wait: nbirth() takes it if its NBIRTH comes
+        return gap(edge, s);
+    }
+
     /** The missing messages are not coming: their contents are unknown, so every LIVE value of the edge goes STALE. */
     private List<Publication> gap(String edge, EdgeState s) {
-        s.seqGaps++;
-        List<Publication> out = new ArrayList<>();
-        out.add(status(edge, s));
-        out.addAll(stale(s, null, "SEQ_GAP", true));
+        List<Publication> out = unseen(edge, s);
         int nearest = s.pending.keySet().stream().min((a, b) -> Integer.compare((a - s.expectedSeq) & 0xFF, (b - s.expectedSeq) & 0xFF)).get();
         s.expectedSeq = nearest;
+        while (s.pending.containsKey(s.expectedSeq) && LOST.equals(s.pending.get(s.expectedSeq).type())) {
+            s.pending.remove(s.expectedSeq);
+            s.expectedSeq = (s.expectedSeq + 1) & 0xFF;
+        }
+        long goesOn = s.pending.values().stream().mapToLong(Pending::arrivedAt).max().orElse(0);
+        s.early.removeIf(w -> w.arrivedAt() < goesOn);   // the session went on after them
         out.addAll(drain(edge, s));
         return out;
+    }
+
+    /** Messages were lost, and nothing tells which: no value is current, and the names may have changed. */
+    private List<Publication> unseen(String edge, EdgeState s) {
+        List<Publication> out = new ArrayList<>();
+        s.seqGaps++;
+        s.gapDeclared = true;
+        s.unbroken = false;
+        s.confirming.clear();
+        if (certificates) {   // a DBIRTH may be among the lost ones, and the broker has certificates: ask which names hold
+            s.unnamed.addAll(s.named.keySet());
+            s.unnamed.addAll(s.births.keySet());   // a certificate may still be under way
+            certificateRequests.add(edge);
+        }
+        s.unnamed.remove(NODE);
+        s.waiting.clear();   // what is lost may have come after it
+        s.named.forEach((device, birth) -> {
+            if (lostBirth(s, device, birth)) out.addAll(declaredAgain(edge, s, device, birth));
+        });
+        out.add(status(edge, s));
+        out.addAll(stale(s, null, "SEQ_GAP", true));
+        return out;
+    }
+
+    /** After a gap a DBIRTH may be among the lost messages: its certificate gives the names for the DATA sent after it. */
+    private static boolean lostBirth(EdgeState s, String device, SparkplugBPayload certificate) {
+        SparkplugBPayload live = s.lastLive.get(device), known = s.births.get(device);
+        if (certificate.getTimestamp() == null || certificate.getTimestamp().getTime() < generationTime(s) && !firstOf(certificate, new Date(generationTime(s)))
+                || live != null && !after(s, certificate, live) || known != null && !after(s, certificate, known)) return false;
+        Death death = s.deaths.get(device);
+        if (death != null && death.counts(s.generation) && !after(s, certificate, death.payload())) return false;
+        queue(s.ahead, device, certificate);
+        return true;
     }
 
     private List<Publication> drain(String edge, EdgeState s) {
         List<Publication> out = new ArrayList<>();
         Pending next;
-        while ((next = s.pending.remove(s.expectedSeq)) != null) {
-            s.lastApplied = next.payload();
+        while ((next = s.pending.get(s.expectedSeq)) != null && !LOST.equals(next.type()) && !tooEarly(s, next)) {
+            s.pending.remove(s.expectedSeq);
+            s.applied(next.payload());
+            s.lastAppliedAt = clock.getAsLong();
             out.addAll(apply(edge, next.type(), next.device(), next.payload()));
             s.expectedSeq = (s.expectedSeq + 1) & 0xFF;
+            s.seqKnown = s.expectedSeq;
         }
         return out;
     }
 
     private List<Publication> apply(String edge, String type, String device, SparkplugBPayload payload) {
+        edges.get(edge).arrived.removeIf(w -> w.payload() == payload);
         switch (type) {
             case "DBIRTH": return dbirth(edge, device, payload);
             case "DDEATH": return ddeath(edge, device, payload);
-            default: return data(edge, device, payload, "DDATA".equals(type));
+            default:
+                edges.get(edge).lastData.put(device, payload);
+                return data(edge, device, payload, "DDATA".equals(type));
         }
     }
 
+    /**
+     * The live NBIRTH of the session that is known already, from its certificate or from before a reconnect: it proves that
+     * the edge is online, but what came after it stays, and its values do not replace later ones of the session.
+     */
+    private List<Publication> knownNbirth(String edge, EdgeState s, SparkplugBPayload payload) {
+        if (!s.online && !s.awaitingCertificate) return List.of();   // it was followed already, and its NDEATH came
+        List<Publication> out = new ArrayList<>();
+        s.bornLive = true;   // it comes once: another one with this time is a new birth
+        s.bornNow = true;
+        if (s.awaitingCertificate) out.addAll(open(edge, s, payload));
+        if (!s.online) return out;
+        if (s.confirmed && !s.awaitingData) {
+            // So many cannot have overtaken it: what was applied may be of the session before, with its clock ahead.
+            if (!justAhead(s, payload)) return suspectReset(edge, s);
+            return s.unbroken ? firstValues(edge, s, payload) : List.of();   // else one that was missed may have replaced them
+        }
+        boolean followed = s.beforeSince >= 0;
+        s.confirmed = true;
+        s.proven = true;
+        s.knownOffline = false;
+        s.awaitingData = false;
+        s.acceptCertificates = false;
+        if (!followed && payload.getSeq() != null) s.expectedSeq = (int) ((payload.getSeq() + 1) & 0xFF);
+        out.add(status(edge, s));
+        if (s.blocked) return out;
+        out.addAll(firstValues(edge, s, payload));
+        if (!followed) out.addAll(overtook(edge, s, payload, new ArrayList<>(s.arrived)));
+        return out;
+    }
+
+    /** The values of a late live NBIRTH that no later message of the session has replaced. */
+    private List<Publication> firstValues(String edge, EdgeState s, SparkplugBPayload payload) {
+        if (s.blocked) return List.of();
+        Map<String, Value> later = new HashMap<>(s.values);
+        later.values().removeIf(v -> !NODE.equals(v.device()) || !s.generation.equals(v.message().path("generation").asText()));
+        List<Metric> first = payload.getMetrics().stream().filter(m -> !later.containsKey(valueTopic(edge, NODE, String.valueOf(m.getName())))).toList();
+        return counted(edge, s, values(edge, NODE, s, new SparkplugBPayload(payload.getTimestamp(), first, payload.getSeq(), payload.getUuid(), payload.getBody()), true));
+    }
+
+    /** Whether what was applied last can have overtaken this NBIRTH; else it was of the session before, with its clock ahead. */
+    private boolean justAhead(EdgeState s, SparkplugBPayload nbirth) {
+        return nbirth.getSeq() != null && s.expectedSeq >= 0 && ((s.expectedSeq - nbirth.getSeq() - 1) & 0xFF) <= windowMessages;
+    }
+
+    private static Long bdSeq(SparkplugBPayload payload) {
+        for (Metric m : payload.getMetrics()) if ("bdSeq".equals(m.getName()) && m.getValue() instanceof Number n) return n.longValue();
+        return null;
+    }
+
     private List<Publication> nbirth(String edge, SparkplugBPayload payload) {
+        EdgeState known = edges.get(edge);
+        if (known != null && !known.bornLive && known.generation != null && payload.getTimestamp() != null && payload.getTimestamp().getTime() == generationTime(known)
+                && java.util.Objects.equals(known.bdSeq, bdSeq(payload)) && (known.awaitingCertificate || known.online || known.proven && !known.diedWaiting)) {   // else the NDEATH was of the session before: an edge that starts again repeats its bdSeq
+            return knownNbirth(edge, known, payload);
+        }
+        if (known != null && payload.getTimestamp() != null && payload.getTimestamp().getTime() < generationTime(known)
+                && known.left.contains(generation(edge, payload))) return List.of();   // late: its session was followed from the certificate, and has ended
+        if (known != null && known.unsettled && payload.getTimestamp() != null && generation(edge, payload).equals(known.unsettledFrom)) {
+            List<Publication> out = suspectReset(edge, known);   // the session followed before goes on: later values of it are known
+            out.addAll(open(edge, known, payload));
+            known.bornLive = true;
+            return out;
+        }
         EdgeState s = new EdgeState();
         s.generation = generation(edge, payload);
         s.online = true;
         s.expectedSeq = payload.getSeq() != null ? (int) ((payload.getSeq() + 1) & 0xFF) : 1;
+        s.seqKnown = s.expectedSeq;
+        s.boundary = payload.getTimestamp();
+        s.bornLive = true;
+        s.bornNow = true;
         EdgeState previous = edges.put(edge, s);
         if (previous != null) {
+            Date newer = previous.announced, certified = !certificates || previous.bornLive || generationTime(previous) == Long.MIN_VALUE ? null : new Date(generationTime(previous));   // known from its certificate
+            if (newer == null || certified != null && certified.after(newer)) newer = certified;
+            if (newer != null && payload.getTimestamp() != null && newer.after(payload.getTimestamp())) {   // the next one is still under way
+                s.announced = newer;
+                s.announcedFirst = newer;
+                s.announcedAt = clock.getAsLong();
+                s.unsettled = true;
+                certificateRequests.add(edge);   // the broker keeps the one of the last session
+            }
+            s.seqBefore = previous.seqToCome();
+            s.endedAt = previous.endedAt;
             s.values.putAll(previous.values);
             s.rejectedSamples = previous.rejectedSamples;
             s.notInBirth = previous.notInBirth;
@@ -1007,10 +1532,9 @@ public final class JsonBridgeCore {
             s.vanished.putAll(previous.vanished);
             s.left.addAll(previous.left);
             if (previous.generation != null && !previous.generation.equals(s.generation) && previous.proven) {
-                s.leave(previous.generation);
-                s.clockBackUntil = generationTime(previous);
+                if (s.unsettled) s.unsettledFrom = previous.generation;   // it may go on
+                else s.leave(previous.generation);
             }
-            s.clockBackUntil = Math.max(s.clockBackUntil, previous.clockBackUntil);
             s.left.remove(s.generation);
         }
         candidates(s);
@@ -1026,10 +1550,70 @@ public final class JsonBridgeCore {
             out.addAll(stale(s, null, "DIGEST_MISMATCH", false));
             declaredAgain(edge, s, NODE, payload);   // published just now
             if (quarantine) out.addAll(values(edge, NODE, s, payload, true, true));
-            return out;
+        } else {
+            out.addAll(counted(edge, s, values(edge, NODE, s, payload, true)));
+            out.addAll(declaredAgain(edge, s, NODE, payload));
+            if (previous != null && generationTime(s) > generationTime(previous)
+                    && (overtaking(previous.lastApplied, previous.lastAppliedAt, payload) || overtaking(previous.dropped, previous.droppedAt, payload))) {
+                out.addAll(stale(s, null, "SEQ_GAP", true));   // it may have replaced some of these values
+            }
         }
-        out.addAll(counted(edge, s, values(edge, NODE, s, payload, true)));
-        out.addAll(declaredAgain(edge, s, NODE, payload));
+        // A certificate that was faster than this NBIRTH; with the clock set back time does not tell.
+        if (previous != null && (s.announced != null || generationTime(s) > generationTime(previous))) previous.named.forEach((device, birth) -> {
+            if (sentBefore(birth, payload.getTimestamp())) return;
+            s.named.put(device, birth);
+            out.addAll(declaredAgain(edge, s, device, birth));
+        });
+        // With the clock set back time does not tell which session a message is of.
+        if (previous != null && (previous.generation == null || generationTime(s) > generationTime(previous))
+                && (previous.lastApplied == null || sentBefore(previous.lastApplied, payload.getTimestamp()))) {
+            out.addAll(overtook(edge, s, payload, previous.arrived));
+        }
+        // One that fitted the seq of the session before was applied there: its names come back with the certificates.
+        if (previous != null && (previous.generation == null || generationTime(s) > generationTime(previous))
+                && previous.births.entrySet().stream().anyMatch(b -> !sentBefore(b.getValue(), payload.getTimestamp()) && !s.births.containsKey(b.getKey()))) {
+            s.certNbirth = payload;
+            certificateRequests.add(edge);
+        }
+        return out;
+    }
+
+    /** Whether a message that is not kept came shortly before the NBIRTH of its session. */
+    private boolean overtaking(SparkplugBPayload message, long arrivedAt, SparkplugBPayload nbirth) {
+        if (message == null || message.getSeq() == null || nbirth.getSeq() == null) return false;
+        long distance = (message.getSeq() - nbirth.getSeq()) & 0xFF;   // else it was stamped together with the NBIRTH
+        return distance > 0 && distance <= windowMessages && !sentBefore(message, nbirth.getTimestamp()) && clock.getAsLong() - arrivedAt <= windowMillis;
+    }
+
+    /** Applies, in their order, the messages of a session that came shortly before its live NBIRTH and were not applied. */
+    private List<Publication> overtook(String edge, EdgeState s, SparkplugBPayload nbirth, Iterable<Pending> arrived) {
+        List<Publication> out = new ArrayList<>();
+        Map<Integer, Pending> bySeq = new HashMap<>();
+        for (Pending w : arrived) {
+            Date t = w.payload().getTimestamp(), born = nbirth.getTimestamp();
+            if (w.payload().getSeq() == null || t == null || born == null) continue;
+            boolean first = t.before(born) && firstOf(w.payload(), born) && !toCome(s.seqBefore, w.payload());
+            if (t.before(born) && !first) continue;
+            if (first || w.arrivedAt() <= s.endedAt && t.equals(born)) {   // of either session
+                // only in place of the next one: as a later one it would hold back those of this session
+                if ((w.payload().getSeq() & 0xFF) == s.expectedSeq) s.pending.putIfAbsent(s.expectedSeq, new Pending(LOST, w.device(), new SparkplugBPayload(w.payload().getTimestamp(), List.of(), w.payload().getSeq(), null, null), clock.getAsLong()));
+                continue;
+            }
+            bySeq.put((int) (w.payload().getSeq() & 0xFF), w);
+        }
+        Pending next;
+        while ((next = bySeq.get(s.expectedSeq)) != null && clock.getAsLong() - next.arrivedAt() <= windowMillis) {
+            bySeq.remove(s.expectedSeq);
+            out.addAll(sequenced(edge, next.type(), next.device(), next.payload()));
+        }
+        // The ones between are still to come. With the clock set back these may be of the session before: only a DDEATH, which
+        // makes nothing LIVE, is applied then; the others make a gap, unless a message with their seq still comes.
+        bySeq.forEach((seq, w) -> {
+            if (((seq - s.expectedSeq) & 0xFF) > windowMessages) return;
+            SparkplugBPayload payload = w.payload();
+            if (!"DDEATH".equals(w.type())) payload = new SparkplugBPayload(payload.getTimestamp(), List.of(), payload.getSeq(), null, null);
+            s.pending.putIfAbsent(seq, new Pending("DDEATH".equals(w.type()) ? w.type() : LOST, w.device(), payload, clock.getAsLong()));
+        });
         return out;
     }
 
@@ -1136,6 +1720,7 @@ public final class JsonBridgeCore {
 
     private List<Publication> markVanished(EdgeState s, String topic) {
         s.candidates.remove(topic);
+        s.suspended.remove(topic);
         s.vanished.put(topic, clock.getAsLong() + vanishMillis);
         Value v = s.values.get(topic);
         EdgeState one = new EdgeState();
@@ -1170,8 +1755,9 @@ public final class JsonBridgeCore {
     /** Whether a DBIRTH names the value that is either late or, when the edge's clock was set back, the newest: not known yet. */
     private static boolean passedOverNames(EdgeState s, String topic) {
         String device = s.values.get(topic).device();
-        Pending w = s.passedOver.get(device);
-        return w != null && w.payload().getMetrics().stream()
+        List<Pending> undecided = new ArrayList<>(s.early);
+        if (s.passedOver.containsKey(device)) undecided.add(s.passedOver.get(device));
+        return undecided.stream().filter(w -> "DBIRTH".equals(w.type()) && device.equals(w.device())).flatMap(w -> w.payload().getMetrics().stream())
                 .anyMatch(m -> m.getName() != null && topic.endsWith("/" + device + "/" + m.getName()));
     }
 
@@ -1179,6 +1765,60 @@ public final class JsonBridgeCore {
     private List<Publication> data(String edge, String device, SparkplugBPayload payload, boolean ddata) {
         EdgeState s = edges.get(edge);
         if (s == null || !s.online) return List.of();   // no accepted birth: reject
+        if (ddata && s.unnamed.contains(device) && !s.deadDevices.contains(device)
+                && (s.waiting.containsKey(device) || byAlias(payload))) {
+            Deque<Pending> waiting = s.waiting.computeIfAbsent(device, k -> new ArrayDeque<>());
+            waiting.addLast(new Pending("DDATA", device, payload, clock.getAsLong()));
+            if (waiting.size() <= MAX_UNNAMED) return List.of();
+            waiting.removeFirst();
+            return stale(s, device, "SEQ_GAP", true);   // one that its name made LIVE since the gap may be older
+        }
+        List<Publication> out = renamed(edge, s, device, payload);
+        if (ddata && byAlias(payload) && undecided(s, device, payload)) {
+            out.addAll(stale(s, device, "SEQ_GAP", true));   // which names it has is not known: a later one tells
+            return out;
+        }
+        out.addAll(data(edge, device, s, payload, ddata));
+        return out;
+    }
+
+    private static boolean undecided(EdgeState s, String device, SparkplugBPayload payload) {
+        return s.ahead.getOrDefault(device, new ArrayDeque<>()).stream().anyMatch(b -> order(s, payload, b) == UNDECIDED);
+    }
+
+    private static boolean byAlias(SparkplugBPayload payload) {
+        return payload.getMetrics().stream().anyMatch(m -> m.getName() == null || m.getName().isEmpty());
+    }
+
+    /** A value that its name made LIVE since the gap may be older than the DDATA that cannot be read yet. */
+    private List<Publication> waitedTooLong(EdgeState s) {
+        List<Publication> out = new ArrayList<>();
+        s.waiting.forEach((device, waiting) -> {
+            if (clock.getAsLong() - waiting.getFirst().arrivedAt() >= windowMillis) out.addAll(stale(s, device, "SEQ_GAP", true));
+        });
+        return out;
+    }
+
+    /** The certificate of a device came: its DDATA that waited since a gap are read with the names it confirms or changes. */
+    private List<Publication> named(String edge, EdgeState s, String device) {
+        List<Publication> out = new ArrayList<>();
+        SparkplugBPayload last = s.lastData.get(device);
+        if (last != null && s.online && !s.awaitingCertificate && !s.waiting.containsKey(device)) {
+            out.addAll(renamed(edge, s, device, last));
+            if (undecided(s, device, last)) out.addAll(stale(s, device, "SEQ_GAP", true));   // it may have been read with other names
+        }
+        if (s.unnamed.remove(device)) s.sure.put(device, s.named.get(device));
+        Deque<Pending> waiting = s.waiting.remove(device);
+        SparkplugBPayload certificate = s.named.get(device), birth = s.births.get(device);
+        if (waiting != null && certificate != null && !same(certificate, birth)) {   // of those before it a DBIRTH that was lost too may have changed the names
+            if (waiting.removeIf(w -> order(s, w.payload(), certificate) < 0)) out.addAll(stale(s, device, "SEQ_GAP", true));   // they replaced what a name made LIVE since the gap
+        }
+        if (waiting != null) for (Pending w : waiting) out.addAll(data(edge, device, w.payload(), true));
+        return out;
+    }
+
+    /** Takes the names of the births sent before this DATA, and withdraws what may have been read with others. */
+    private List<Publication> renamed(String edge, EdgeState s, String device, SparkplugBPayload payload) {
         Map<String, String> before = names(s, device);
         SparkplugBPayload birth = s.births.get(device);
         bornBefore(s, device, payload);
@@ -1189,7 +1829,6 @@ public final class JsonBridgeCore {
             out.addAll(withdrawn);
             if (!withdrawn.isEmpty()) out.addAll(leftOut(edge, s, device));
         }
-        out.addAll(data(edge, device, s, payload, ddata));
         return out;
     }
 
@@ -1278,21 +1917,32 @@ public final class JsonBridgeCore {
         for (Metric m : payload.getMetrics()) {
             if ("bdSeq".equals(m.getName()) && m.getValue() instanceof Number) deathBdSeq = ((Number) m.getValue()).longValue();
         }
+        if (s.clockChanged || s.awaitingCertificate) {   // they may as well be of the session that ends here
+            for (Pending w : s.arrived) {
+                if (s.dropped != null && sentEarlier(w.payload(), s.dropped)) continue;
+                s.dropped = w.payload();
+                s.droppedAt = w.arrivedAt();
+            }
+            s.arrived.clear();
+        }
         boolean known = deathBdSeq == null || deathBdSeq.equals(s.bdSeq) || s.bdSeq == null && !s.awaitingCertificate;
         // of another session: a late Will of an earlier one, or of one whose certificate the bridge still waits for
-        if (!known && (s.awaitingCertificate || s.acceptCertificates)) s.heldNdeaths.add(deathBdSeq);
+        if (!known && (s.awaitingCertificate || s.acceptCertificates || s.unsettled) && s.heldNdeaths.size() < 256) s.heldNdeaths.add(deathBdSeq);
         if (!known || !s.online && !s.awaitingCertificate) return List.of();
         return died(edge, s);
     }
 
     private List<Publication> died(String edge, EdgeState s) {
         s.online = false;
+        s.endedAt = clock.getAsLong();
         s.confirmed = true;
         s.diedWaiting = s.awaitingCertificate;         // the session known before a reconnect may have ended long ago:
         s.acceptCertificates = s.awaitingCertificate;  // the certificate of a newer one is still wanted
         s.awaitingCertificate = false;
         endRecovery(s);
         s.pending.clear();   // messages still waiting for a gap belong to the session that just ended
+        s.early.clear();
+        s.knowNames();
         List<Publication> out = new ArrayList<>();
         out.add(status(edge, s));
         out.addAll(stale(s, null, "NDEATH", false));
@@ -1442,6 +2092,7 @@ public final class JsonBridgeCore {
      * With {@code liveOnly}, values already STALE keep their earlier reason (a SEQ_GAP does not hide a DDEATH).
      */
     private List<Publication> stale(EdgeState s, String onlyDevice, String reason, boolean liveOnly) {
+        s.suspended.values().removeIf(v -> onlyDevice == null || onlyDevice.equals(v.device()));   // not current any more, whatever comes next
         List<Publication> out = new ArrayList<>();
         for (Map.Entry<String, Value> e : s.values.entrySet()) {
             if (onlyDevice != null && !onlyDevice.equals(e.getValue().device())) continue;
@@ -1499,7 +2150,7 @@ public final class JsonBridgeCore {
         n.put("profile", profile.name());
         if (s.confirmed) n.put("online", s.online);
         else n.putNull("online");   // only certificates seen since the bridge (re)connected: not proof of life
-        n.put("ready", s.online && s.confirmed && !s.awaitingCertificate && !s.awaitingData && !s.blocked);
+        n.put("ready", s.online && s.confirmed && !s.awaitingCertificate && !s.awaitingData && !s.blocked && !s.unsettled);
         if (s.generation != null) n.put("generation", s.generation);
         if (s.bdSeq != null) n.put("bdSeq", s.bdSeq);
         ObjectNode def = n.putObject("definition");
@@ -1592,9 +2243,35 @@ public final class JsonBridgeCore {
         final Map<String, SparkplugBPayload> uncertified = new HashMap<>();   // live DBIRTHs whose certificate has not come yet
         final Set<String> doubted = new HashSet<>();            // devices whose names come from a certificate of before a clock change
         final Map<String, SparkplugBPayload> births = new HashMap<>();     // device -> the birth its names come from
-        Date boundary;                          // time of the certificate NBIRTH that opened this session in this recovery
+        Date boundary;                          // time of this session's NBIRTH; null once its clock was set back
+        int behindRun, behindNext;              // consecutive messages behind the expected seq, and the next of them
+        long behindSince;
+        int replacedSeq = -1;                   // next seq of the session followed live until a certificate ended it
+        Map<String, SparkplugBPayload> replacedNames = Map.of();   // the DBIRTH certificates that came before it
+        long replacedAt;                        // when that certificate came
+        final Map<String, SparkplugBPayload> named = new HashMap<>();   // device -> its newest DBIRTH certificate, also one that was not taken
+        final Map<String, SparkplugBPayload> lastData = new HashMap<>();   // device -> its DATA applied last
+        final Set<String> unnamed = new HashSet<>();   // devices whose names a lost DBIRTH may have changed, until their certificate comes again
+        final Map<Integer, SparkplugBPayload> waited = new HashMap<>();      // seq of the messages that came before the session was known
+        final Map<String, SparkplugBPayload> sure = new HashMap<>();         // the certificate that was confirmed last
+        final Map<String, SparkplugBPayload> confirming = new HashMap<>();   // of those, the certificate that came last since the gap
+        final Map<String, Deque<Pending>> waiting = new HashMap<>();   // their DDATA since then
+        boolean unbroken;                       // every message since the NBIRTH was applied
+        boolean unsettled;                      // its NBIRTH is older than the last certificate: late, or the clock was set back; the next certificate decides
+        String unsettledFrom;                   // the generation that was followed before
+        boolean gapDeclared;                    // a message of this session was lost
+        SparkplugBPayload followedTo;           // the last message of this session applied before the current wait
+        boolean bornNow;                        // its live NBIRTH came on this connection
+        boolean bornLive;                       // its live NBIRTH came, not only the certificate
+        Date announced;                         // time of a newer session's NBIRTH, known from its certificate before the live one came
+        Date announcedFirst;                    // of the first such session, when more than one was announced
+        long announcedAt;                       // when that certificate came
+        boolean clockChanged;                   // messages of this session older than its NBIRTH were seen
+        final List<Pending> early = new ArrayList<>();   // such messages, while it is not known whether they are of this session
+        long earlySince;                        // when the first of them came
+        final Map<String, Value> suspended = new LinkedHashMap<>();   // values withdrawn because of them, as they were
+        final Deque<Pending> arrived = new ArrayDeque<>();   // the last messages that were not applied: they may have overtaken an NBIRTH
         SparkplugBPayload olderNbirth;          // a certificate NBIRTH older than the known session
-        long clockBackUntil;                    // latest start of a session before one whose clock was set back
         String insteadOf;                       // the generation left for olderNbirth: its certificate in the answer means the bridge was wrong
         boolean askedOrder;                     // the certificates were asked for because a DBIRTH came after a later one
         boolean asked;                          // the certificates were asked for because of olderNbirth
@@ -1607,6 +2284,14 @@ public final class JsonBridgeCore {
         boolean proven = true;                  // a live message of this generation was seen
         SparkplugBPayload lastSeen;             // the last live message since the recovery began
         SparkplugBPayload lastApplied;          // the last one applied in seq order
+        long lastAppliedAt;                     // when it was
+        SparkplugBPayload current;              // the last one applied since expectedSeq was taken
+        SparkplugBPayload prior;                // the one before it
+        SparkplugBPayload dropped;              // the last message that came before an NDEATH and could not be told to be of the next session
+        long droppedAt;                         // when it came
+        int seqKnown = -1;                      // the last expectedSeq that was known
+        int seqBefore = NO_SEQ;                 // the seq the session before would have gone on with; -1: not known
+        long endedAt = Long.MIN_VALUE;          // when the last NDEATH came
         final Set<Long> heldNdeaths = new HashSet<>();          // bdSeq of NDEATHs that came while waiting and are not the known session's
         boolean diedWaiting;                    // the known session died while waiting: a newer certificate is still taken
         String result;                          // digest judgement (§6)
@@ -1626,6 +2311,27 @@ public final class JsonBridgeCore {
         long malformedMessages;                 // DDATA that breaks W22 of Q-wire v2
         long statusAt = Long.MIN_VALUE;         // bridge clock of the last _status; MIN_VALUE before the first
         boolean statusPending;                  // a counter changed since then and waits for STATUS_INTERVAL_MILLIS
+
+        /** Notes a message until it is applied: the last few that were not are kept. */
+        void arrived(Pending message, int most) {
+            arrived.addLast(message);
+            if (arrived.size() > most) arrived.removeFirst();
+        }
+
+        /** Ends the wait for certificates after a gap without what waited for them. */
+        void applied(SparkplugBPayload payload) {
+            prior = current;
+            current = payload;
+            lastApplied = payload;
+        }
+
+        int seqToCome() { return generation == null ? NO_SEQ : expectedSeq >= 0 ? expectedSeq : seqKnown; }
+
+        void knowNames() {
+            unnamed.clear();
+            confirming.clear();
+            waiting.clear();
+        }
 
         void forgetDeath(String device) {
             deaths.remove(device);
@@ -1662,6 +2368,17 @@ public final class JsonBridgeCore {
             passedDeath.clear();
             heldNdeaths.clear();   // an edge that starts again repeats its bdSeq: it may not be this session's any more
             boundary = null;
+            replacedSeq = -1;
+            announced = null;
+            early.clear();
+            suspended.clear();
+            behindRun = 0;
+            waited.clear();
+            knowNames();
+            unsettled = false;
+            unbroken = false;
+            lastData.clear();
+            replacedNames = Map.of();
             olderNbirth = null;
             insteadOf = null;
             asked = false;
@@ -1670,6 +2387,7 @@ public final class JsonBridgeCore {
             certified = false;
             beforeSince = -1;
             lastSeen = null;
+            if (lastApplied != null) followedTo = lastApplied;
             lastApplied = null;
             diedWaiting = false;
         }

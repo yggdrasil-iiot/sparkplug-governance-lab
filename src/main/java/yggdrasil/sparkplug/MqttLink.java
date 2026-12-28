@@ -35,6 +35,8 @@ final class MqttLink implements AutoCloseable {
          * anything of a later one; must not wait or publish.
          */
         default void lost() { }
+        /** While false no connection is opened; see {@link #drop()}. */
+        default boolean wanted() { return true; }
         default void arrived(String topic, MqttMessage message) { }
     }
 
@@ -97,12 +99,14 @@ final class MqttLink implements AutoCloseable {
     }
 
     private void pass() throws Exception {
+        if (!work.wanted()) return;
         Client c = current;
         if (c != null && !c.mqtt.isConnected()) {   // lost without a callback
             giveUp(c);
             c = null;
         }
         if (c == null) c = open();
+        if (c == null) return;
         try {
             if (ready != c) {
                 work.opened();
@@ -115,6 +119,7 @@ final class MqttLink implements AutoCloseable {
         }
     }
 
+    /** @return null when no connection is wanted any more */
     private Client open() throws MqttException {
         ScheduledThreadPoolExecutor threads = daemon(clientId + "-mqtt", THREADS);
         Client c = new Client(new MqttClient(broker, clientId, new MemoryPersistence(), threads), threads);
@@ -133,6 +138,10 @@ final class MqttLink implements AutoCloseable {
             if (closed) {
                 threads.shutdownNow();
                 throw new IllegalStateException("closed");
+            }
+            if (!work.wanted()) {   // since pass() asked
+                threads.shutdownNow();
+                return null;
             }
             current = c;   // before connecting, so a loss right after it is not missed
         }
@@ -153,6 +162,13 @@ final class MqttLink implements AutoCloseable {
             if (c == ready) work.lost();
         }
         discard(c);
+    }
+
+    /** Gives up the current connection; another is opened as soon as {@link Work#wanted()}. */
+    void drop() {
+        synchronized (lock) {   // a connection being opened is either seen here, or asks wanted() after this
+            if (current != null) giveUp(current);
+        }
     }
 
     /** On a thread of its own: paho waits here for its threads, and they may wait for the lock or never end. */
