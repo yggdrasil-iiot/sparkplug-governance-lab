@@ -170,8 +170,9 @@ class BridgeConnectionLossTest {
                 for (int seq = 2; seq < 40; seq++) broker.send("spBv1.0/G1/NDATA/E1", rpm(seq, seq));
                 broker.send("spBv1.0/G1/NDATA/E1", rpm(1, 1));
                 await("a refused request", () -> broker.refusedRequests > 0);
+                int before = broker.connects.get("b-sub");   // more than one when the start had to be tried again
                 broker.cut("b-sub");
-                await("live topics only", () -> broker.connects.get("b-sub") == 2 && broker.subscribed);
+                await("live topics only", () -> broker.connects.get("b-sub") > before && broker.subscribed);
                 broker.refuseCertificates = false;
                 await("the request", () -> broker.granted.contains("$sparkplug/certificates/spBv1.0/G1/NBIRTH/E1"));
             } finally {
