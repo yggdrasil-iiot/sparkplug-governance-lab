@@ -47,6 +47,39 @@ class BridgeConnectionLossTest {
         }
     }
 
+    /** Tahu reads a metric without a datatype as null. An exception in the callback would make the client close the connection. */
+    @Test void aMetricWithoutADatatypeDoesNotEndTheConnection() throws Exception {
+        try (MiniBroker broker = new MiniBroker()) {
+            SparkplugToJsonBridge bridge = liveBridge(broker);
+            try {
+                broker.send("spBv1.0/G1/NDATA/E1", new SparkplugBPayloadEncoder().getBytes(new SparkplugBPayloadBuilder().setTimestamp(new Date()).setSeq(2L)
+                        .addMetric(new MetricBuilder("Rpm", MetricDataType.Int32, 6).createMetric()).createPayload(), true));
+                await("STALE: which value it carried is not known", () -> broker.last(RPM).contains("\"state\":\"STALE\""));
+                broker.send("spBv1.0/G1/NDATA/E1", rpm(3, 7));
+                await("the next sample", () -> broker.last(RPM).contains("\"value\":7") && broker.last(RPM).contains("\"state\":\"LIVE\""));
+                assertEquals(1, broker.connects.get("b-sub"));
+            } finally {
+                bridge.close();
+            }
+        }
+    }
+
+    /** What it carried is not known, so nothing of its edge is current until it is reported again. */
+    @Test void aMessageThatCannotBeDecodedMakesTheValuesOfItsEdgeStale() throws Exception {
+        try (MiniBroker broker = new MiniBroker()) {
+            SparkplugToJsonBridge bridge = liveBridge(broker);
+            try {
+                broker.send("spBv1.0/G1/NDATA/E1", new byte[] {(byte) 0xFF, 1, 2, 3});
+                await("STALE", () -> broker.last(RPM).contains("\"state\":\"STALE\""));
+                broker.send("spBv1.0/G1/NDATA/E1", rpm(2, 7));
+                await("the next sample", () -> broker.last(RPM).contains("\"value\":7") && broker.last(RPM).contains("\"state\":\"LIVE\""));
+                assertEquals(1, broker.connects.get("b-sub"));
+            } finally {
+                bridge.close();
+            }
+        }
+    }
+
     /** No certificate can come while the connection is lost: the wait for it starts again with the new connection. */
     @Test void theWaitForTheCertificatesStartsWithTheNewConnection() throws Exception {
         String status = "uns/v1/G1/E1/_status/state";
@@ -215,7 +248,7 @@ class BridgeConnectionLossTest {
                 broker.cut("b-pub");
                 Socket input = broker.links.get("b-sub");
                 await("the publish connection lost", () -> {
-                    try { broker.send("spBv1.0/G1/NDATA/E1", rpm(1, 0)); } catch (Exception e) { return false; }   // a repeated seq changes nothing
+                    try { broker.send("spBv1.0/G1/NDATA/E1", rpm(new Date(1001), 1, 0)); } catch (Exception e) { return false; }   // a late one behind the last changes nothing
                     return Thread.getAllStackTraces().keySet().stream().noneMatch(t -> t.getName().equals("b-pub-discard"));
                 });
                 for (int i = 2; i <= 6; i++) broker.send("spBv1.0/G1/NDATA/E1", rpm(i, i * 10));
@@ -319,7 +352,11 @@ class BridgeConnectionLossTest {
     }
 
     private static byte[] rpm(long seq, int value) throws Exception {
-        return new SparkplugBPayloadEncoder().getBytes(new SparkplugBPayloadBuilder().setTimestamp(new Date()).setSeq(seq)
+        return rpm(new Date(), seq, value);
+    }
+
+    private static byte[] rpm(Date time, long seq, int value) throws Exception {
+        return new SparkplugBPayloadEncoder().getBytes(new SparkplugBPayloadBuilder().setTimestamp(time).setSeq(seq)
                 .addMetric(new MetricBuilder("Rpm", MetricDataType.Int32, value).createMetric()).createPayload(), false);
     }
 

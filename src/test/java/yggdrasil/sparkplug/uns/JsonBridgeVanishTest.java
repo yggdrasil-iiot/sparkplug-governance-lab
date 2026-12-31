@@ -61,8 +61,10 @@ class JsonBridgeVanishTest {
         return core.onMessage("spBv1.0/G1/NBIRTH/E1", wire(ts, 0L, all));
     }
 
+    private long sent = 5000;   // the time in the messages after a birth
+
     private List<Publication> on(String type, String device, long seq, Metric... metrics) throws Exception {
-        return core.onMessage("spBv1.0/G1/" + type + "/E1" + (device == null ? "" : "/" + device), wire(5000, seq, metrics));
+        return core.onMessage("spBv1.0/G1/" + type + "/E1" + (device == null ? "" : "/" + device), wire(sent, seq, metrics));
     }
 
     private static JsonNode last(List<Publication> ps, String topic) throws Exception {
@@ -118,8 +120,10 @@ class JsonBridgeVanishTest {
 
     @Test void vanishedMetricThatComesBack_isNotCleared() throws Exception {
         nbirth(1000);
+        sent = 1001;
         on("NDATA", null, 1, dbl("Temp", 20));
         nbirth(2000);
+        sent = 2001;
         now[0] = VANISH;
         core.tick();
         JsonNode back = last(on("NDATA", null, 1, dbl("Temp", 22)), TEMP);
@@ -590,6 +594,7 @@ class JsonBridgeVanishTest {
         Metric defA = new MetricBuilder("governed_definition", MetricDataType.Bytes, a).timestamp(null).createMetric();
         Metric defB = new MetricBuilder("governed_definition", MetricDataType.Bytes, "{}".getBytes(StandardCharsets.UTF_8)).timestamp(null).createMetric();
         core.onMessage("spBv1.0/G1/NBIRTH/E1", wire(1000, 0L, defA, bdSeq()));
+        sent = 1001;
         Metric temp = new MetricBuilder("Temp", MetricDataType.Double, 20.0).properties(new org.eclipse.tahu.message.model.PropertySet.PropertySetBuilder()
                 .addProperty("Quality", new org.eclipse.tahu.message.model.PropertyValue<>(org.eclipse.tahu.message.model.PropertyDataType.Int32, 192))
                 .addProperty("ua_statuscode", new org.eclipse.tahu.message.model.PropertyValue<>(org.eclipse.tahu.message.model.PropertyDataType.UInt32, 0L))

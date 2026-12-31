@@ -62,6 +62,8 @@ class JsonBridgeReconnectModelTest {
         arriving.clear();
         announced.clear();
         newest.clear();
+        liveNow.clear();
+        lastLive = 0;
         connected = true;
         late = null;
         now = 1000;
@@ -86,7 +88,7 @@ class JsonBridgeReconnectModelTest {
             deliver(CERT + topic, payload);
         }
         boolean session = topic.contains("NBIRTH") || topic.contains("NDEATH");
-        if (sessionsToo && late != null && late.topic().equals(topic)) flush();   // a topic keeps its order
+        if (late != null && late.topic().equals(topic)) flush();   // a topic keeps its order
         if ((!session || sessionsToo) && late == null && reorder && heard && random.nextInt(8) == 0) {
             late = new Message(topic, payload);
             log.add("  (arrives after the next one)");
@@ -127,17 +129,22 @@ class JsonBridgeReconnectModelTest {
         for (Publication p : published) {
             if (p.topic().contains("/_status/")) continue;
             JsonNode n = new ObjectMapper().readTree(p.json());
+            if (p.topic().contains("/D1/")) {   // what the topic shows now, not the best it ever showed
+                if ("LIVE".equals(n.path("state").asText())) liveNow.put(p.topic(), n.get("value").asLong());
+                else liveNow.remove(p.topic());
+                lastLive = liveNow.values().stream().mapToLong(v -> v).max().orElse(0);
+            }
             if (!"LIVE".equals(n.path("state").asText())) continue;
             String truth = sent.get(n.get("value").asLong());
             if ((sessionsToo || underWay) && !announced.contains(Long.parseLong(truth.substring(truth.indexOf('@') + 1)))) continue;   // the bridge cannot know that session yet
             assertEquals(truth, p.topic() + " " + n.get("generation").asText(), () -> String.join("\n", log));
             Long before = newest.put(p.topic(), n.get("value").asLong());
             assertTrue(before == null || before <= n.get("value").asLong(), () -> "an older value is LIVE again: " + p + "\n" + String.join("\n", log));
-            if (p.topic().contains("/D1/")) lastLive = n.get("value").asLong();
         }
     }
 
     private long lastLive;
+    private final Map<String, Long> liveNow = new HashMap<>();
 
     private SparkplugBPayloadBuilder payload() {
         return new SparkplugBPayloadBuilder().setTimestamp(new Date(now)).setSeq(seq++ & 0xFF);
@@ -190,7 +197,7 @@ class JsonBridgeReconnectModelTest {
         connected = true;
         heard = false;
         log.add("reconnected");
-        core.reconnected();
+        take(core.reconnected());
         announced.clear();
         if (underWay) arriving.addAll(lost.subList(random.nextInt(lost.size() + 1), lost.size()));
         lost.clear();
@@ -267,7 +274,6 @@ class JsonBridgeReconnectModelTest {
                     log.add("disconnected");
                     if (random.nextBoolean()) {   // else the loss is noticed only when the connection is back
                         take(core.disconnected());
-                        lastLive = 0;
                         now += 1000;   // past the reorder window
                         take(core.tick());
                         assertEquals(0, lastLive, () -> String.join("\n", log));

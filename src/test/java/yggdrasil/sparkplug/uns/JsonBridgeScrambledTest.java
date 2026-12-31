@@ -1,8 +1,10 @@
 package yggdrasil.sparkplug.uns;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
@@ -29,8 +31,11 @@ class JsonBridgeScrambledTest {
 
     private static final String CERTIFICATES = JsonBridgeCore.CERTIFICATES, LIVE = "spBv1.0/G1/";
     private static final int SEEDS = 10_000;
-    /** Measured. Lower it when a change makes it less; do not raise it without knowing why. */
-    private static final int KNOWN = 787, KNOWN_WHOLE = 48, KNOWN_SESSION = 754, KNOWN_OLD = 89;
+    /**
+     * Measured. Lower it when a change makes it less; do not raise it without knowing why. What the bridge asks for changes what
+     * comes after it, so a few more or less may be other orders only: then compare the two on many more seeds.
+     */
+    private static final int KNOWN = 646, KNOWN_WHOLE = 42, KNOWN_SESSION = 475, KNOWN_OLD = 54;
 
     private record Sent(String topic, SparkplugBPayload payload) { }
 
@@ -41,6 +46,11 @@ class JsonBridgeScrambledTest {
         int whole = IntStream.range(0, SEEDS).filter(JsonBridgeScrambledTest::whole).map(i -> counted[i][0]).sum();
         assertTrue(all <= KNOWN && whole <= KNOWN_WHOLE && session <= KNOWN_SESSION && old <= KNOWN_OLD, "wrong names: " + all + ", of them lost by a cut connection only and with every time and seq: " + whole
                 + ", wrong sessions: " + session + ", old values: " + old);
+    }
+
+    /** Orders of the ones above that a single rule keeps right: an NDEATH before its NBIRTH (6999), a message that is applied out of its turn (36). */
+    @Test void theseOrdersStayRight() {
+        for (int seed : new int[] {36, 6999}) assertArrayEquals(new int[3], Arrays.copyOf(run(seed), 3), "seed " + seed);
     }
 
     private static Random random(int seed) { return new Random(seed * 7919L + 13); }

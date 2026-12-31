@@ -243,9 +243,17 @@ public class SparkplugToJsonBridge {
             payload = dec.buildFromByteArray(m.getPayload(), null);
         } catch (Exception e) {
             System.out.println("[BRIDGE] decode failed " + topic + ": " + e.getMessage());
+            if (!topic.startsWith(JsonBridgeCore.CERTIFICATES)) publish(core.failed(topic));   // it may have replaced any value
             return;
         }
-        publish(core.onMessage(topic, payload));
+        List<Publication> out;
+        try {
+            out = core.onMessage(topic, payload);
+        } catch (RuntimeException e) {   // thrown on, it would end the connection, and a retained certificate would end the next one too
+            System.out.println("[BRIDGE] not handled " + topic + ": " + e);
+            out = core.failed(topic);
+        }
+        publish(out);
     }
 
     private void tick() {
