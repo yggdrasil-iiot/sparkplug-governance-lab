@@ -10,6 +10,14 @@
       "copy": "docs/contracts/upstream/q-wire.md"
     },
     {
+      "name": "q-wire-v2",
+      "producer": "yggdrasil-iiot/muninn",
+      "path": "docs/contracts/q-wire-v2.md",
+      "commit": "216a308d3c0e9f3dfff3d32ad125ee827ca3eaaf",
+      "sha256": "c2924a4ca162c1e68ecea4b15a063aa406ec9a3b5845039f1cf683ec9e98c40d",
+      "copy": "docs/contracts/upstream/q-wire-v2.md"
+    },
+    {
       "name": "q-wire-event-v2",
       "producer": "yggdrasil-iiot/muninn",
       "path": "docs/contracts/q-wire-event-v2.md",

@@ -211,7 +211,7 @@ class JsonBridgeJoiningTest {
     @Test void aNewerSessionFoundInTheCertificatesForgetsTheMark() throws Exception {
         born();
         core.reconnected();
-        core.onMessage(CERT + "spBv1.0/G1/NBIRTH/E1", nbirth(5000));
+        core.onMessage(CERT + "spBv1.0/G1/NBIRTH/E1", nbirth(1005));
         assertEquals(TOOL + "Torque", values(send("DDATA", 7, plain("Torque", 2.0))).get(0).topic());
     }
 }

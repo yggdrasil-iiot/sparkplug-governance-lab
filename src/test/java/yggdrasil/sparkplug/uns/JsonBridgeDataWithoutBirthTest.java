@@ -116,7 +116,8 @@ class JsonBridgeDataWithoutBirthTest {
         ndeath();
         now[0] = 5000;
         ndata(1, 2);
-        JsonNode born = status(nbirth(6000));
+        now[0] = 6000;
+        JsonNode born = status(nbirth(4000));
         assertEquals(1, count(born), "a counter, kept like the others");
         assertTrue(born.get("online").asBoolean());
         List<Publication> live = ndata(1, 7);
