@@ -31,9 +31,9 @@ Assumptions compiled from the Muninn README and source code.
 ## 3. Input profiles
 
 - Input profiles are fixed per edge in bridge configuration rather than inferred from input. Inferring the profile would allow a publisher to downgrade its profile by omitting `governed_definition`.
-- `governed`: for registered Muninn edges. Configuring an allowed digest set (§6) is required. Samples with missing or malformed `Quality` or `ua_statuscode` are rejected.
+- `governed`: for registered Muninn edges. To publish normal values, an allowed digest set (§6) must be configured; with an empty set, the result is `UNCONFIGURED` and the edge is blocked. Samples with missing or malformed `Quality` or `ua_statuscode` are rejected. Exception: a missing reading that carries neither property is published as missing.
 - `generic`: for all other publishers. Missing fields are omitted. In neither profile does the bridge fabricate `Quality` 192.
-- The presence or absence of `governed_definition` in NBIRTH is used only as a cross-check against configuration.
+- `governed_definition` in NBIRTH is compared with the configured digests. When it is `VERIFIED`, its `members` also define the names and types that DATA may carry without a birth declaring them.
 - Binding publishers to topics is the broker ACL's responsibility. Until ACLs are enforced, profile configuration alone does not authenticate publishers.
 - The configured profile is exposed in `_status.profile`.
 
@@ -57,12 +57,12 @@ Assumptions compiled from the Muninn README and source code.
 | `datatype` | Yes | Sparkplug `MetricDataType` name. |
 | `sourceTime` | No | Metric `timestamp`. Omitted when absent; not filled with transmit time or bridge receive time. |
 | `serverTime` | No | Property `ua_server_timestamp`. Omitted when absent. |
-| `quality` | `governed`: Yes / `generic`: No | Raw `Quality`. Not altered by the bridge. |
-| `uaStatusCode` | `governed`: Yes / `generic`: No | Raw `ua_statuscode` (UInt32). |
+| `quality` | `governed`: Yes / `generic`: No | Raw `Quality`. Not altered by the bridge. Absent for a missing reading without a status. |
+| `uaStatusCode` | `governed`: Yes / `generic`: No | Raw `ua_statuscode` (UInt32). Absent for a missing reading without a status. |
 | `state` | Yes | `LIVE` or `STALE`. Session state observed by the bridge, independent of the source `quality`. |
-| `staleReason` | When `STALE` | One of `NDEATH`, `DDEATH`, `SEQ_GAP`, `DIGEST_MISMATCH`, `MISSING_METADATA`, `BRIDGE_RESTART`, `NOT_IN_BIRTH`. |
-| `generation` | Yes | Identifier assigned by the bridge to an accepted NBIRTH. Formed by combining the edge and the NBIRTH payload timestamp. `bdSeq` restarts from 0 and therefore cannot distinguish sessions. Consumers use this value to correlate value messages with `_status`. It does not guarantee distinguishing inputs on its own (§5 limitations). |
-| `seq` | No | `seq` of the DATA message carrying the value. Absent on `STALE` republishes. |
+| `staleReason` | When `STALE` | One of `NDEATH`, `DDEATH`, `SEQ_GAP`, `DIGEST_MISMATCH`, `MISSING_METADATA`, `BRIDGE_RESTART`, `NOT_IN_BIRTH`. `BRIDGE_RESTART` also marks values of an earlier generation and values whose session is not certain (§10.10). |
+| `generation` | Yes | Identifier assigned by the bridge to an accepted NBIRTH. Formed by combining the edge and the NBIRTH payload timestamp. If the NBIRTH has no payload time, the bridge uses a number of its own instead (`{edge}@untimed-{n}`). `bdSeq` restarts from 0 and therefore cannot distinguish sessions. Consumers use this value to correlate value messages with `_status`. It does not guarantee distinguishing inputs on its own (§5 limitations). |
+| `seq` | No | `seq` of the DATA message or live birth that carries the value. Absent on `STALE` republishes. |
 | `definitionSha256` | `governed`: Yes | Hexadecimal SHA-256 of the NBIRTH `governed_definition` bytes for the generation this value belongs to. |
 
 Value encoding rules:
@@ -78,26 +78,28 @@ Value encoding rules:
 
 ## 5. Session rules
 
+The eleventh slice changed some of the rules in this section; where they differ, §10.10 applies.
+
 The status topic is `uns/v1/{group}/{edge}/_status/state`, published as retained with QoS 1.
 
 ```json
 {"v":1,"profile":"governed","online":true,"ready":true,"generation":"E1@1765600000000","bdSeq":0,"definition":{"observedSha256":"9f2c…","allowed":["9f2c…","41ab…"],"result":"VERIFIED","ref":"line1-mixer","version":"2.27.0"},"counters":{"seqGaps":0,"rejectedSamples":0,"notInBirth":0,"dataWithoutBirth":0,"malformedMessages":0}}
 ```
 
-`online` is the Sparkplug connection state, and `ready` indicates whether the data can be trusted. `ref` and `version` come from configuration. While an edge is waiting for its certificate NBIRTH, `_status` also carries a `recovery` object with `since` (bridge clock time in epoch milliseconds when the wait began) and `overdue` (boolean). A `_status` without `recovery` means the edge is not waiting for a certificate.
+`online` is the Sparkplug connection state, and `ready` indicates whether the data can be trusted. `ref` and `version` come from configuration. While an edge is waiting for its certificate NBIRTH, `_status` also carries a `recovery` object with `since` (bridge clock time in epoch milliseconds when the wait began) and `overdue` (boolean). A `_status` without `recovery` means that no wait for the recovery alarm is running. An offline edge has no `recovery` even while the bridge would accept its certificate.
 
 The bridge status topic is `uns/v1/_bridge/{bridgeId}` (retained), with `{"v":1,"online":false}` set as the MQTT Will. Because retained `LIVE` values remain if the bridge terminates abnormally, consumers do not trust any `state` published by that bridge while this value is `false`.
 
 | Event | Bridge behavior |
 | --- | --- |
-| NBIRTH | Opens a new `generation`. Clears this edge's name and alias cache (alias key: group, edge, device or `_node`, alias). Sets the next expected `seq` to 1. Computes and evaluates the digest (§6). Updates `_status`. NBIRTH carries no values, so no value messages are published. |
-| DBIRTH | Registers this device's names and types in the cache and publishes values as `LIVE`. |
-| DATA with expected `seq` | Validates name, type, and metadata, then publishes as `LIVE`. |
+| NBIRTH | Opens a new `generation`. Clears this edge's name and alias cache (alias key: group, edge, device or `_node`, alias). Sets the next expected `seq` to the `seq` of the NBIRTH + 1. Computes and judges the digest (§6). Updates `_status`. LIVE values of the earlier generation become `STALE` (`BRIDGE_RESTART`). Muninn's NBIRTH carries no values; values in the NBIRTH of a `generic` publisher are published. A late NBIRTH of a session that is already known or has ended does not open a new generation. |
+| DBIRTH | Registers this device's names and types in the cache and publishes values as `LIVE` when they are known to belong to the current session (§10.10). |
+| DATA with expected `seq` | Validates name, type, and metadata, then publishes as `LIVE` when the message is known to belong to the current session and no later message of the same device is waiting (§10.10). |
 | DATA with a name not in any birth | In `governed`, checks against the definition members in the allowed digest set; if absent, rejects it and increments `notInBirth`. In `generic`, publishes it. |
 | Missing or malformed `Quality`/`ua_statuscode` in a `governed` sample | The bridge rejects the sample, increments `rejectedSamples`, and, if the topic's last value was `LIVE`, republishes the previous value as `STALE` (`MISSING_METADATA`). Exception: a Q-wire v1 missing reading carrying neither `Quality` nor `ua_statuscode` is not rejected (per W3, it carries them only when a status was received) and is published as missing (`"value": null` with `missing_reason`) so the previous value is no longer used (W5), whereas a missing reading with malformed `Quality` or `ua_statuscode` is still rejected. |
 | DDATA that breaks W22 of Q-wire v2 | The bridge publishes no value of the message and increments `malformedMessages`. Values already published stay as they are, and the `seq` counts (§10.9). |
-| Duplicate or out-of-order `seq` within a short reorder window | Drops duplicates, reorders within the window, and handles 255→0 wraparound. |
-| Forward `seq` gap remaining after the window | Marks affected values `STALE` (`SEQ_GAP`) and increments `seqGaps`. Within the same known generation, once a subsequent sample passes name, type, and metadata validation, that metric returns to `LIVE`. Because Muninn sends all members every cycle, it recovers on the next cycle. |
+| Duplicate or out-of-order `seq` within a short reorder window | Compares messages with the same `seq` by session and content, drops duplicates, reorders within the window, and handles 255→0 wraparound. |
+| Forward `seq` gap remaining after the window | Marks affected values `STALE` (`SEQ_GAP`) and increments `seqGaps`. Within the same known generation, a metric returns to `LIVE` with a later sample that passes the name, type, and metadata checks. With certificates, a device whose DDATA carries only aliases waits until its names are confirmed (§10.10). Muninn sends all members every period, so it recovers in the next periods. |
 | `seq` 0 or suspected reset (possible missed birth) | The generation is uncertain. Marks the edge `STALE` and resubscribes to `$sparkplug/certificates/#` to receive retained NBIRTH/DBIRTH. Opens a new generation if the digest is in the allowed digest set; otherwise follows §6. Escalates alerting if not recovered within a set time. |
 | NDEATH matching the current generation's `bdSeq` | Sets `_status.online=false` and `ready=false`. Does not delete this edge's values; republishes the last values as-is with `STALE` (`NDEATH`) (same approach as the STALE tombstone in Kafka egress, namespace standard §2.2). Rejects DATA until the next NBIRTH. Rejected DATA is counted in `dataWithoutBirth` (§10.7). |
 | NDEATH with a different `bdSeq` | An NDEATH with a different `bdSeq` is treated as a late Will of an earlier generation and ignored. Exception: while the edge waits for its certificate, it is held as described in §10.2. A restarted process may happen to reuse `bdSeq` 0 (limitation). |
@@ -108,13 +110,13 @@ The bridge status topic is `uns/v1/_bridge/{bridgeId}` (retained), with `{"v":1,
 
 Using Aware certificates (measured 2026-12-13, ADR-0002, follow-up of 2026-12-13):
 - Certificates are the original birth payloads and persist after NDEATH. Only generation metadata is obtained from certificate births. Values stay `STALE` until new DATA arrives, and `online` stays undetermined until a live message arrives.
-- A new NBIRTH does not clear DBIRTH certificates from an earlier session. Any DBIRTH certificate whose payload timestamp is strictly earlier than the NBIRTH certificate timestamp for the same edge is discarded. Equal timestamps are valid (measured: same millisecond). Both timestamps come from the edge's own clock, so clock synchronization is not required. However, the edge must populate the payload timestamp, which Muninn does.
+- A new NBIRTH does not clear DBIRTH certificates of an earlier session. A DBIRTH certificate whose payload time is earlier than that of the NBIRTH certificate of the same edge is dropped. Exception: one that is at most 5 ms earlier and has a `seq` from 1 to 5 may belong to the new session, so the bridge requests it again. An equal time is valid (measured: the same millisecond). Both times come from the edge's clock, so no clock synchronization is needed. The edge must fill in the payload time; Muninn does.
 - Certificates carry message expiry `sparkplug.systopic.msgExpiry` (default 4294967296 seconds). Expiry counts from the birth and is not renewed by data, so even a connected edge's certificates disappear after that time (measured in ADR-0002 §3.3). If an operator lowers this value and a certificate expires, the bridge keeps the edge `STALE` until the next live birth arrives.
 
 The bridge does not publish NCMD or STATE. It is not a Primary Host, and because Muninn terminates its feed if rebirth re-verification fails, a non-Primary bridge must not risk stopping the feed.
 
 Limitations:
-- If `seq` coincidentally matches the expected value after a missed birth, the bridge cannot detect the generation change.
+- If a birth is lost and `seq` happens to match the expected value, the bridge also compares times and certificates (§10.10). If these do not differ either, it cannot detect the change of generation.
 - Because input QoS is 0, output QoS 1 is not an end-to-end guarantee.
 - Tahu's `MetricBuilder` stamps the build time as the metric timestamp unless the publisher sets `.timestamp(null)`, and the decoder returns `null` only when the wire carries no timestamp. Muninn sets `.timestamp(null)` when the OPC UA source time is absent. A publisher that keeps the default sends its build time as `sourceTime`, and the bridge cannot tell the difference.
 
@@ -203,13 +205,15 @@ Unit tests `JsonBridgeCoreTest` and `JsonValuesTest` (21 tests) send every paylo
 
 ### 10.1 `seq` ordering (second slice)
 
+The eleventh slice changed some of the rules in this section; where they differ, §10.10 applies.
+
 The second slice adds per-edge `seq` ordering to `JsonBridgeCore`.
 
 - Ordering applies per edge to messages that carry `seq`: DBIRTH, NDATA, DDATA, and DDEATH. NBIRTH sets the next expected `seq` to its own `seq` + 1 (1 for a compliant edge) and empties the reorder window. NDEATH carries no `seq`.
 - `seq` runs from 0..255 and wraps. The distance from the expected `seq`, modulo 256, determines how each message is handled:
   - 0: the next expected message; it is applied, followed by any waiting messages that now follow in order.
-  - 1..127: ahead of expected; the message waits in the reorder window, and a second copy of an already waiting `seq` is dropped.
-  - 128..255: a duplicate or a message that arrived after its gap was already declared; it is dropped.
+  - 1..127: ahead of expected; the message waits in the reorder window. If the same `seq` arrives again, the bridge compares the sessions and content of the two (§10.10).
+  - 128..255: a duplicate or a message that arrived after its gap was already declared; its values are dropped. A late DBIRTH or DDEATH of the current session can still be applied (§10.10).
 - When a gap is declared, `counters.seqGaps` in `_status` is incremented by 1 and `_status` is published first. Because the contents of the missing messages are unknown, every LIVE value of the edge is republished as STALE (`SEQ_GAP`). Values already STALE keep their earlier reason (a `SEQ_GAP` does not hide a `DDEATH`). The expected `seq` then moves to the nearest waiting message, and waiting messages are applied in order. A metric carried by a waiting message therefore shows STALE and then LIVE again in the same step; later samples bring each metric back to LIVE.
 - A DATA message for a dead device (after DDEATH) is rejected, but still uses up its `seq` so it does not cause a gap.
 - An accepted NDEATH discards all messages still waiting in the reorder window, because they belong to the session that ended.
@@ -223,6 +227,8 @@ A `seq` reset without a birth (scenario 9) is covered in §10.2.
 
 ### 10.2 Certificate recovery (third slice)
 
+The eleventh slice changed some of the rules in this section; where they differ, §10.10 applies.
+
 The third slice adds recovery from aware certificates to `JsonBridgeCore` and `SparkplugToJsonBridge`. It covers a `seq` reset without a birth (scenario 9), bridge restart (scenario 10), an earlier session's DBIRTH certificate (scenario 11), restart after NDEATH (scenario 12), and broker reconnect.
 
 **Reset suspicion**
@@ -230,11 +236,11 @@ The third slice adds recovery from aware certificates to `JsonBridgeCore` and `S
 - Messages behind by 16 or less are still dropped as duplicates, so the 255 to 0 wrap and reordering inside the window behave as before.
 - On a suspected reset, `counters.seqGaps` increments by 1, `_status` is published first with `ready` false (`online` stays true because live traffic is arriving), every LIVE value of the edge becomes STALE (`SEQ_GAP`) while values already STALE keep their reason, waiting messages are discarded, and DATA of the edge is dropped until a certificate arrives.
 - The core asks the wrapper to subscribe again to `$sparkplug/certificates/spBv1.0/{group}/NBIRTH/{edge}` and `.../DBIRTH/{edge}/+`, causing the broker to resend the retained certificates.
-- The contract's escalation when recovery takes too long is now implemented in `JsonBridgeCore` (§10.5). If no certificate NBIRTH arrives within `recoveryMillis` (default 30 s), `_status` is republished once with `recovery.overdue` set to `true`. The bridge does not resend certificate requests, and values stay STALE with their earlier reason.
+- The contract's escalation when recovery takes too long is now implemented in `JsonBridgeCore` (§10.5). If no certificate NBIRTH arrives within `recoveryMillis` (default 30 s), `_status` is republished once with `recovery.overdue` set to `true`. The overdue alarm itself does not cause a new certificate request, and values stay STALE with their earlier reason.
 
 **Certificate rules**
 - The certificate NBIRTH decides the generation. If it equals the generation the bridge already recorded (edge plus NBIRTH payload timestamp), that generation stays. If it differs, a new generation opens with the certificate's `bdSeq` and definition digest, and the aliases and dead-device records of the earlier session are cleared. In both cases, values stay STALE and `ready` stays false until live DATA arrives. The expected `seq` is set from live messages, not from the certificate: from the first live DATA, or from the number after the last live message of this session already seen during the wait.
-- Certificates apply only while an edge is recovering (bridge start, reconnect, suspected reset). After a live NBIRTH, they are ignored because the live birth they mirror is already handled. After the first live message of a session recovered from a certificate, a DBIRTH certificate and the NBIRTH certificate of a newer session are still accepted. "Broker reconnect" below explains this.
+- Certificates open a session only while an edge is recovering (bridge start, reconnect, suspected reset). After a live NBIRTH, they are used only to judge sessions and confirm names (§10.10). After the first live message of a session recovered from a certificate, a DBIRTH certificate and the NBIRTH certificate of a newer session are still accepted. "Broker reconnect" below explains this.
 - DBIRTH certificates wait until the edge's certificate NBIRTH is known. A DBIRTH certificate whose payload timestamp is strictly earlier than the certificate NBIRTH's is discarded and that device's DDATA is rejected until a live DBIRTH; an equal timestamp is valid. A valid DBIRTH certificate registers the device's metric aliases without publishing values. If either timestamp is missing, the DBIRTH certificate is accepted.
 - When only certificates have been seen since the bridge connected or reconnected, `_status` carries `online` as JSON `null` and `ready` as false (a certificate survives NDEATH, so it does not prove the edge is online). The first live message sets both `online` and `ready` to true.
 
@@ -271,7 +277,7 @@ The third slice adds recovery from aware certificates to `JsonBridgeCore` and `S
 - The reset suspicion rule (more than 16 behind the expected `seq`, or `seq` 0 or 1 and more than 16 ahead) is a bridge choice.
 - Representing unconfirmed `online` as JSON `null` is a bridge choice; the contract only says "unconfirmed".
 - Keeping the existing reason on values already STALE during restart (the same rule as for `SEQ_GAP`) is a bridge choice; the contract text says all topics.
-- A restarted stream that stays within 16 behind the expected `seq` cannot be distinguished from duplicates and is dropped until it catches up (the §5 limit that a `seq` matching by chance hides a lost birth).
+- A restarted stream that stays within 16 behind the expected `seq` can look like duplicates. The bridge drops such messages until several in a row are behind or a certificate shows the next session (§10.10).
 - A message arriving long after a large forward gap can raise a false suspicion; that costs one certificate round trip and the generation stays.
 - Measured on the live broker: with a fresh bridge, the aware extension's certificate NBIRTH arrived before the live NBIRTH, so one `_status` with `online` `null` appears before the live NBIRTH's `_status`.
 
@@ -307,6 +313,8 @@ The fourth slice adds input profiles and digest judgement to `JsonBridgeCore` (s
 
 ### 10.4 Clearing vanished metrics (fifth slice)
 
+The eleventh slice changed some of the rules in this section; where they differ, §10.10 applies.
+
 The fifth slice adds the rule for metrics and devices that vanish from a new birth (scenario 19) to `JsonBridgeCore`. The bridge marks a topic as vanished in three ways:
 
 - **Omitted from DBIRTH (way 1)**: When a DBIRTH leaves out a topic, the bridge immediately republishes every value topic of that device that the DBIRTH does not declare as STALE (`NOT_IN_BIRTH`) and marks it vanished. This also applies to a device rebirth inside the same generation.
@@ -314,8 +322,8 @@ The fifth slice adds the rule for metrics and devices that vanish from a new bir
 - **Omitted from a certificate DBIRTH (way 3)**: When the bridge knows a DBIRTH only from its certificate, for example after a reconnect in the same generation, every value topic of the device left out by this DBIRTH becomes a candidate as in way 2, from the device's next DATA on.
 - **Named again**: When a later live or certificate birth names a candidate or vanished topic again, the topic is no longer a candidate or vanished. This holds even if the birth's own value is rejected or the edge is blocked. A value previously STALE (`NOT_IN_BIRTH`) is republished as STALE (`BRIDGE_RESTART`), or as STALE (`DIGEST_MISMATCH`) when the edge is blocked.
 - **A DBIRTH that is not applied**: A DBIRTH of the current session that is newer than the known one names its values as in the rule above even when the bridge does not apply it. For example, it arrives after its DDEATH, or it looks like a duplicate because the NBIRTH before it is lost. A DBIRTH older than the certificate NBIRTH that opens the session only postpones the clearing of the values it names, until the next message shows which session continues.
-- **Limit: messages of two sessions out of order**: After a reconnect or the new live NBIRTH, the broker can deliver a message from the previous session. If its `seq` also fits the new session, the bridge treats it as a message of the new session. An old value can then appear as LIVE until the edge publishes that metric again, and a value that the new birth leaves out can remain.
-- **Clearing a vanished topic**: Once `vanishMillis` elapses after a topic is marked vanished, the bridge clears it with an empty retained message. It does not clear the topic if a sample brings it back to LIVE or a birth names it again before then. While messages wait for a gap in `seq`, nothing is cleared because a birth can be among them. After a bridge restart, the wait for a restored STALE (`NOT_IN_BIRTH`) value starts again.
+- **Limit: messages of two sessions out of order**: After a reconnect or the new live NBIRTH, the broker can deliver a message of the previous session whose `seq` also fits the new session. The bridge tells them apart by time and certificates (§10.10). When these are not enough, an old value can appear as LIVE until the edge publishes that metric again.
+- **Clearing a vanished topic**: Once `vanishMillis` elapses after a topic is marked vanished, the bridge clears it with an empty retained message. It does not clear the topic if a sample brings it back to LIVE or a birth names it again before then. While a DBIRTH that is not yet judged names the topic, the topic is not cleared. After a bridge restart, the wait for a restored STALE (`NOT_IN_BIRTH`) value starts again.
 - **Wait as a bridge choice**: The wait `vanishMillis` is a bridge choice, set in `JsonBridgeCore.Settings` (`vanishMillis`) passed to `SparkplugToJsonBridge` and from the command line with `--vanish-millis=<n>` (§10.8; default 60 s, must be positive).
 - **Pause while offline, recovering, or blocked**: While the edge is offline (after NDEATH), recovering (certificates, waiting for live DATA), or blocked (`DIGEST_MISMATCH`), the bridge marks nothing as vanished because the values already say why they are STALE. A topic already marked vanished is still cleared when its wait is over.
 
@@ -354,7 +362,7 @@ The new `JsonBridgeQuarantineTest` adds 11 tests, bringing the bridge tests to 8
 The eighth slice updates `JsonBridgeCore` to report NDATA or DDATA rejected for lack of an accepted birth, while still rejecting it under contract §5 and publishing no value.
 
 - **Counted and excluded cases**: Counted DATA comes from an edge the bridge has no state for (never saw a birth, no retained output, no certificate), an edge that is offline and not recovering (after its NDEATH or last known offline at a restart), or a device after DDEATH until its next DBIRTH. DBIRTH and DDEATH without a birth are not counted, nor is DATA while the edge is recovering (waiting for its certificate NBIRTH after a restart, reconnect, or suspected seq reset), because the recovery alarm (§10.5) already reports that.
-- **Reporting and rate limit**: `_status.counters` adds `dataWithoutBirth`. Each counted DATA increments it by 1 and republishes `_status` at most once per `STATUS_INTERVAL_MILLIS` (1 s) per edge; if `_status` went out less than 1 s ago, `tick()` sends the deferred update once the second has passed. Like the other counters, it is kept across births and restored from the retained `_status` at a bridge restart.
+- **Reporting and rate limit**: `_status.counters` adds `dataWithoutBirth`. Each counted DATA increments it by 1 and republishes `_status` at most once per `STATUS_INTERVAL_MILLIS` (1 s) per edge; if `_status` went out less than 1 s ago, `tick()` sends the deferred update once the second has passed. This counter is kept across births, like `rejectedSamples`, `notInBirth`, and `malformedMessages`, and is restored from the retained `_status` at a bridge restart. `seqGaps` starts again at 0 with a new live NBIRTH.
 - **Edge with no state**: An edge with no state gets one whose `_status` has `online` `null` (no birth seen), `ready` `false`, and the configured profile. Because `online` is `null`, a later bridge restart starts a recovery for it (the §10.5 rule for `null`), and without a certificate it becomes overdue.
 - **Bridge choices**: The name `dataWithoutBirth`, the 1 s interval, counting DATA rather than births or deaths, and leaving `online` unchanged (DATA is not a birth) are bridge choices. The Muninn gate judge (`scripts/check-json-bridge-muninn.py`) now expects all four counters at `0`.
 
@@ -372,6 +380,8 @@ The ninth slice adds three command-line options to `JsonBridgeMain` for the reor
 
 ### 10.9 Refusing a malformed DDATA (tenth slice)
 
+The eleventh slice changed some of the rules in this section; where they differ, §10.10 applies.
+
 The tenth slice updates `JsonBridgeCore` to check rule W22 of Muninn's Q-wire v2 contract (`docs/contracts/upstream/q-wire-v2.md`) for the whole DDATA before publishing any value, whereas before it checked `is_historical` on each metric alone and did not compare a message's sample numbers.
 
 - **Checked messages**: A DDATA is checked when any metric carries `sample_stream`, `sample_seq`, `definition_sha256`, or `sampled_at`. On a `governed` edge, `is_historical` true alone also triggers the check; on a `generic` edge it does not, because `is_historical` is also a plain Sparkplug field that non-Muninn publishers may mix with live values. NDATA, births, and devices already known to send joining results (nothing from them is published) are not checked. The four property names are read as those of Q-wire v2 on a `generic` edge too, so a DDATA of a publisher that uses one of them with another meaning is refused. DATA rejected for lack of a birth is only counted under §10.7.
@@ -379,4 +389,50 @@ The tenth slice updates `JsonBridgeCore` to check rule W22 of Muninn's Q-wire v2
 - **Handling and reporting**: No value is published, and already published values stay as they are because the message says nothing usable about them. The message's `seq` still counts, leaving no gap. `_status.counters` adds `malformedMessages`; each refused message adds 1 and `_status` is published at once. The counter persists across births and is restored from retained `_status` on bridge restart. It is also counted on a blocked edge, and it is not sent to the quarantine topic when quarantine is on.
 - **Bridge choices**: The name `malformedMessages`, counting messages instead of metrics, and the `governed` condition for `is_historical` are bridge choices. The Muninn gate judge (`scripts/check-json-bridge-muninn.py`) now expects all five counters at `0`.
 
-`JsonBridgeMalformedDdataTest` adds 16 tests, `JsonBridgeRecoveryTest` adds 92 for reconnects (§10.2), `JsonBridgeVanishTest` adds 29 for vanished topics, `BridgeConnectionLossTest` adds 13 for lost and refused connections, and `BridgeReconnectToClosingBrokerTest` adds 2 for a broker that closes connections at once. `JsonBridgeReconnectModelTest` adds 2 tests and `JsonBridgeVanishModelTest` adds 3 that mix reconnects, births, and message orders at random with fixed seeds. In total, `mvn test` runs 386 tests. In the 2026-12-29 measurements, 20 `generic` edges were connected directly to HiveMQ CE with the real Sparkplug Aware Extension 4.33.4, and the bridge was connected through a TCP proxy. While the bridge was cut off, every edge restarted with another definition and alias. None of the cases below showed a wrong LIVE value. 6 of 6 cuts of both connections recovered within 3.4 s, and 6 of 6 cuts of the subscribing connection alone recovered within 2.5 s. All 5 broker restarts recovered within 1.8 s after the edges were back. Both 25 s broker pauses recovered within 6.0 s, and an 80 s broker stop recovered within 1.5 s. When the edges restarted with their clocks set back, all 5 rounds recovered within 37 s. On HiveMQ CE without certificates, the values stayed STALE until the next live NBIRTH and were LIVE within 0.7 s after it. For comparison, on 2026-12-28 the earlier code did not recover from 4 of 5 cuts and published 11,255 wrong LIVE values. Without certificates, it published 32,526 new values as LIVE in the old generation in 3 cuts. A separate defect was found with the broker restart: when a starting broker, or a proxy in front of it, accepts a connection and closes it immediately, the connecting thread of Paho 1.2.5 never ends, and once all 16 pool threads are taken the bridge cannot connect again; `LateHangUpSockets`, which Muninn and Forseti also use, prevents this on `tcp://`. In W22, on the same broker with the extension, six kinds of broken DDATA were each rejected as a whole and counted, a correct replay was neither published as a current value nor counted as an error, and the correct messages before and after were published with no seq gap.
+`JsonBridgeMalformedDdataTest` adds 16 tests, `JsonBridgeRecoveryTest` adds 92 for reconnects (§10.2), `JsonBridgeVanishTest` adds 29 for vanished topics, `BridgeConnectionLossTest` adds 13 for lost and refused connections, and `BridgeReconnectToClosingBrokerTest` adds 2 for a broker that closes connections at once. `JsonBridgeReconnectModelTest` adds 2 tests and `JsonBridgeVanishModelTest` adds 3 that mix reconnects, births, and message orders at random with fixed seeds. In total, `mvn test` ran 386 tests at that time. In the 2026-12-29 measurements, 20 `generic` edges were connected directly to HiveMQ CE with the real Sparkplug Aware Extension 4.33.4, and the bridge was connected through a TCP proxy. While the bridge was cut off, every edge restarted with another definition and alias. None of the cases below showed a wrong LIVE value. 6 of 6 cuts of both connections recovered within 3.4 s, and 6 of 6 cuts of the subscribing connection alone recovered within 2.5 s. All 5 broker restarts recovered within 1.8 s after the edges were back. Both 25 s broker pauses recovered within 6.0 s, and an 80 s broker stop recovered within 1.5 s. When the edges restarted with their clocks set back, all 5 rounds recovered within 37 s. On HiveMQ CE without certificates, the values stayed STALE until the next live NBIRTH and were LIVE within 0.7 s after it. For comparison, on 2026-12-28 the earlier code did not recover from 4 of 5 cuts and published 11,255 wrong LIVE values. Without certificates, it published 32,526 new values as LIVE in the old generation in 3 cuts. A separate defect was found with the broker restart: when a starting broker, or a proxy in front of it, accepts a connection and closes it immediately, the connecting thread of Paho 1.2.5 never ends, and once all 16 pool threads are taken the bridge cannot connect again; `LateHangUpSockets`, which Muninn and Forseti also use, prevents this on `tcp://`. In W22, on the same broker with the extension, six kinds of broken DDATA were each rejected as a whole and counted, a correct replay was neither published as a current value nor counted as an error, and the correct messages before and after were published with no seq gap.
+
+### 10.10 Judging the session of each message (eleventh slice)
+
+In the eleventh slice, the new class `SessionJudge` keeps, for each edge, a record of the live messages and birth certificates that arrived and which session (before, current, next) each may belong to. `JsonBridgeCore` checks every value against it before publishing. After a restart or Rebirth, messages of two sessions can arrive mixed, and with the Sparkplug Aware extension the certificate of a birth nearly always arrives before the live birth (measured on HiveMQ CE: 7,983 of 8,000, by up to 18.9 ms in normal traffic, and by up to 488 ms under a burst of load).
+
+**Premises**
+
+- **One broker connection**: One broker, one edge connection, and message order within a topic is kept. Clusters, bridged brokers, and shared subscriptions are out of scope.
+- **Gap before a restart**: The timestamps of the old session's last message and the new NBIRTH are more than 5 ms apart. Measured with the real Muninn on 2026-12-31: at least 1,498 ms in 32 reconnects and at least 2,732 ms in 22 process restarts. The smallest value measured at a Rebirth was 14 ms.
+- **Clock**: Timestamps do not go back from one session to the next.
+
+**Rules**
+
+- **LIVE condition**: A value is LIVE only when its message is known to belong to the current session and no later message of its device is waiting. Otherwise, it is `STALE` (`BRIDGE_RESTART`). No new `staleReason` was added.
+- **Return without a new sample**: When the doubt is gone, the bridge publishes the same value as LIVE again. A value that was replaced in the meantime, or is STALE for another reason, is not restored.
+- **Time to decide**: When messages arrive in order, the decision is made at most two reorder windows (1,000 ms) and one `tick()` (100 ms) after the last message, or 1.1 s with the default settings. When messages arrive out of order and the evidence is not enough, the value stays STALE until the next data.
+- **Messages in order**: Messages that arrive in order are read in that order. A certificate arriving ahead of its live message is not treated as a sign of disorder.
+- **Signs of disorder**: A time that goes back by more than 5 ms and a `seq` that does not follow the previous one are signs of disorder.
+- **Certificates in a live session**: The bridge also uses certificates while the session is live, to detect the next session and to confirm a device's names. If the live NBIRTH does not follow the certificate within the reorder window, a reset is suspected (§10.2).
+- **DATA while waiting for a birth**: DATA that arrives while the bridge waits for a birth is not published at once. Its record is kept, and it is applied if the late NBIRTH shows that it follows.
+- **Names after a gap**: On a broker with certificates, a DBIRTH may be among the lost messages after a `seq` gap. The bridge requests the certificates again, and DDATA with only aliases waits until the names are confirmed. At most 256 DDATA messages wait for one device. When the limit or the reorder window is passed, the device's values become STALE (`SEQ_GAP`).
+- **Unreadable metric**: A metric without a datatype cannot be read. The other metrics of the message are published. `malformedMessages` increases by 1 for the message, and the LIVE values of that device that the message did not update become STALE (`MISSING_METADATA`).
+- **Failure while handling a message**: A live message that cannot be decoded, and an exception in the core, no longer close the input connection. `malformedMessages` increases by 1 and all LIVE values of the edge become STALE (`SEQ_GAP`). A certificate that cannot be decoded is only logged. An exception in `tick()` affects only its own edge.
+- **Backlog limit**: When 100,000 output messages wait to be sent, the bridge drops its input connection. After the backlog is sent, it reconnects and recovers the sessions.
+- **Broker without certificates**: Judgment by live messages works in the same way. Steps that request certificates receive no answer. After a reconnect, values stay STALE until the next live NBIRTH.
+
+**Limits**
+
+- **Restart within 5 ms**: If the gap premise does not hold, a value can be LIVE in a wrong generation, a value can be LIVE under a wrong metric name when the device declares its aliases again shortly before the restart, a value of the old session can stay LIVE, or a value can stay STALE until the next data. An edge other than Muninn must be measured before it is used.
+- **Messages out of order**: When messages arrive up to 500 ms out of order, a wrong LIVE value can remain until the next data. In 150,000 random histories with new seeds, this happened in 9 cases, compared with 10,027 in the version before this slice.
+- **Old value shown as LIVE**: With the same disorder, the share of time in which a value stays LIVE after a newer one has arrived was at most 3.72% in the four random models (before this slice, at most 8.13%).
+- **Values hidden**: Values are STALE part of the time while the session is not certain. In the models, whose edges restart very often, this was 0.09% to 11.32% of the time with messages in order, and 8.65% to 36.67% with messages up to 500 ms out of order (before this slice, 0.02% to 12.57% and 6.79% to 42.48%).
+- **No session number**: Messages carry no session number, so two histories with the same content and order cannot be told apart.
+- **Cost**: About 20 to 24 microseconds per message (before this slice, 2 to 8).
+
+**What consumers should do**
+
+- Do not use the output for control or interlocks.
+- Treat a value as current only when its `state` is LIVE, the `_status` of its edge has `ready` true, and the bridge topic has `online` true.
+- When the `generation` changes, do not act on the first value alone: wait for one more sample of the same generation.
+- Treat STALE as "not known", not as "unchanged". A STALE value can become LIVE again without a new sample.
+- For an edge that sends rarely, request a Rebirth when a value matters and its last sample is old. The new births show the current values.
+
+On 2026-12-31, the bridge ran against real brokers. With 20 `generic` edges on HiveMQ CE and the Sparkplug Aware extension 4.33.4, no wrong LIVE value appeared in 6 cuts of both connections, 6 cuts of the subscription, 22 broker restarts, 2 pauses, 1 stop, and 5 restarts of the edges with the clock set back. All values returned: within 1.6 s after the broker restarts, within 2.4 s after the cuts, and within 34 s after the clock was set back. Without certificates, the values stayed STALE until the next live NBIRTH in all 5 cuts and returned within 0.6 s after it. With the real Muninn, no wrong LIVE value appeared in 24 reconnects and 22 process restarts. The Muninn gate (`scripts/run-json-bridge-muninn-gate.sh`) passed on the node path and with `--device`.
+
+`mvn test` now runs 730 tests, 599 of them in the `uns` package. New are `JsonBridgeOrdersTest`, `JsonBridgeRestartOrdersTest`, `JsonBridgeCertificateFirstTest`, `JsonBridgeQuietEdgeTest`, `JsonBridgeDoubtfulValueTest`, `JsonBridgeUnreadableMetricTest`, and `JsonBridgeScrambledTest`. `JsonBridgeScrambledTest` runs 10,000 random message orders with fixed seeds and fails when the number of wrong LIVE values grows; its upper bounds are not zero. Passing all tests does not mean that no wrong value is possible in any order.
