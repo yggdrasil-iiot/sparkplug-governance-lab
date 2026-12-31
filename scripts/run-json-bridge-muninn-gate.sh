@@ -14,18 +14,18 @@
 #   3 Bad sample
 #   4 bridge killed and restarted [13, 10]
 #   5 Muninn killed: Will NDEATH [5]
-#   6 Muninn restarted, bdSeq 0 again [14]
+#   6 Muninn restarted, the next bdSeq from its session store [14]
 #   7 Muninn restarted with --inject-bogus Secret: Secret vanishes [19] (waits until it is cleared,
 #     about 2 minutes on the node path, 1 minute on the device path); a new subscriber then
 #     records what is retained
 #   8 Muninn births definition B while the bridge allows only A [15]
 #   9 bridge restarted allowing A and B, Muninn births A
 #  10 Muninn births B: rollout without DIGEST_MISMATCH [16]
-#  11 Muninn restarted with --primary-host gate-host; the host is online, so it births (bdSeq 0)
-#  12 the host goes offline: Muninn publishes NDEATH and reconnects with bdSeq 1 without a birth;
+#  11 Muninn restarted with --primary-host gate-host; the host is online, so it births (bdSeq n)
+#  12 the host goes offline: Muninn publishes NDEATH and reconnects with bdSeq n+1 without a birth;
 #     a new subscriber records what is retained
-#  13 the host is online again: new NBIRTH (bdSeq 1) and new samples
-#  14 a late NDEATH with the earlier bdSeq 0 is published; a new subscriber records what is retained
+#  13 the host is online again: new NBIRTH (bdSeq n+1) and new samples
+#  14 a late NDEATH with the earlier bdSeq n is published; a new subscriber records what is retained
 #
 # Signed by default. The work directory is emptied once, at the start; the gate then publishes
 # two recipe versions (Line1-Mixer 1.0.0 = definition A, 1.1.0 = definition B) signed with
@@ -536,7 +536,7 @@ muninn() {
   STARTS=$((STARTS + 1))
   if [ "$STARTS" = 1 ]; then order "Muninn start 1: feed $REF $1${HIER[1]:+ --hierarchy ${HIER[1]}}${TRUST[0]:+ ${TRUST[*]}}"; fi
   java -cp "$MUNINN_CP" yggdrasil.muninn.MuninnMain feed "$REG" "$REF" "$1" "$EP" "$NS_URI" Line1/Mixer1 "$MQ" "$GROUP" "$EDGE" \
-    --session 1000 ${TRUST[@]+"${TRUST[@]}"} ${HIER[@]+"${HIER[@]}"} "${@:2}" >> "$LOG/muninn.log" 2>&1 & MUNINN_PID=$!
+    --session 1000 --session-store "$(win "$(pwd)/$WORK/session")" ${TRUST[@]+"${TRUST[@]}"} ${HIER[@]+"${HIER[@]}"} "${@:2}" >> "$LOG/muninn.log" 2>&1 & MUNINN_PID=$!
 }
 status() { OPCUA_URL="$EP" java -cp "$HEIMDALL_CP" yggdrasil.bifrost.heimdall.SimStatusWriter "ns=2;s=Sim/Line1/Mixer1.$1.StatusCode" "$2" >> "$LOG/status.log" 2>&1 || fail gate "status write $1=$2"; }
 host_state() {  # retained STATE of the Primary Host Application Muninn waits for; $1 online, $2 timestamp
@@ -556,10 +556,13 @@ await() {  # $1 pattern, $2 count before the start, $3 what is awaited
 }
 bridge_up() { local n; n=$(seen "$BRIDGE_UP"); bridge "$1"; await "$BRIDGE_UP" "$n" "bridge online"; }
 muninn_up() { local n; n=$(seen "$UP"); muninn "$@"; await "$UP" "$n" "Muninn birth"; }
-retained() {  # what a new subscriber receives now
-  docker exec "$WATCH_NAME" mosquitto_sub -h host.docker.internal -q 1 -t "uns/v1/$GROUP/$EDGE/#" --retained-only -W 3 \
-    -F '%I r=%r %t %p' > "$LOG/$1" 2>/dev/null || true
+retained() {  # what a new subscriber receives now: 3 s of messages, then those with the retained flag
+  # not --retained-only: it ends the subscriber at the first live message, which may come before the retained ones
+  docker exec "$WATCH_NAME" mosquitto_sub -h host.docker.internal -q 1 -t "uns/v1/$GROUP/$EDGE/#" -W 3 \
+    -F '%I r=%r %t %p' > "$LOG/$1.all" 2> "$LOG/$1.err" || echo "exit $?" >> "$LOG/$1.err"   # 27: the 3 s passed, as expected
+  grep -E '^[^ ]+ r=1 ' "$LOG/$1.all" > "$LOG/$1" || true
 }
+status_bdseq() { docker logs "$WATCH_NAME" 2>&1 | grep '_status/state [{]' | tail -1 | grep -o '"bdSeq":[0-9]*' | cut -d: -f2; }
 
 phase 1 "governed bridge allowing A, Muninn births A${DEVICE:+ on device $DEVICE}"
 bridge_up profiles-a.json
@@ -602,17 +605,18 @@ muninn_up 1.0.0; sleep 3
 phase 10 "Muninn births B"
 stop_muninn; sleep 2
 muninn_up 1.1.0; sleep 3
-phase 11 "Muninn restarted with --primary-host $HOST_ID, host online: birth with bdSeq 0"
+phase 11 "Muninn restarted with --primary-host $HOST_ID, host online: birth"
 stop_muninn; sleep 2
 host_state true "$(date +%s%3N)"
 muninn_up 1.1.0 --primary-host "$HOST_ID"; sleep 4
+OLD_BDSEQ=$(status_bdseq); [ -n "$OLD_BDSEQ" ] || fail gate "no bdSeq in the edge status"
 phase 12 "host offline: Muninn publishes NDEATH and reconnects with the next bdSeq, no birth"
 n=$(seen "$DOWN"); host_state false "$(date +%s%3N)"; await "$DOWN" "$n" "NDEATH"; sleep 3
 retained retained-12.log
-phase 13 "host online again: new NBIRTH with bdSeq 1, then new samples"
+phase 13 "host online again: new NBIRTH with the next bdSeq, then new samples"
 n=$(seen "$UP"); host_state true "$(date +%s%3N)"; await "$UP" "$n" "new birth"; sleep 4
-phase 14 "late NDEATH of the earlier session (bdSeq 0)"
-python scripts/check-json-bridge-fields.py --ndeath 0 | docker exec -i "$WATCH_NAME" \
+phase 14 "late NDEATH of the earlier session (bdSeq $OLD_BDSEQ)"
+python scripts/check-json-bridge-fields.py --ndeath "$OLD_BDSEQ" | docker exec -i "$WATCH_NAME" \
   mosquitto_pub -h host.docker.internal -q 1 -t "spBv1.0/$GROUP/NDEATH/$EDGE" -s || fail gate "could not publish the late NDEATH"
 sleep 4
 retained retained-14.log

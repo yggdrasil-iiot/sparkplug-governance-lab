@@ -21,7 +21,7 @@ Sparkplug B 사양에서 엣지 노드는 세션 수립 시 단 1회의 `NBIRTH`
 
 ### 1단계: 확장 플러그인 다운로드 및 배치
 1. HiveMQ 공식 오픈소스 저장소에서 릴리스 패키지를 다운로드합니다:
-   - [hivemq-sparkplug-aware-extension 릴리스 (4.33.4 버전 검증 완료)](https://github.com/hivemq/hivemq-sparkplug-aware-extension/releases)
+   - [hivemq-sparkplug-aware-extension 릴리스 (4.33.16 버전 검증 완료)](https://github.com/hivemq/hivemq-sparkplug-aware-extension/releases)
 2. 다운로드한 아카이브의 압축을 해제하여 아래 경로 구조로 배치합니다:
    ```
    hivemq-extensions/
