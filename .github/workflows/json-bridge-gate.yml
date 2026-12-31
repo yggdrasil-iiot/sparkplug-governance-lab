@@ -34,8 +34,8 @@ permissions:
   contents: read
 
 env:
-  AWARE_VERSION: 4.33.4
-  AWARE_SHA256: e70014e239b41f896fb5f179f37dfbb1b92ff3933ffbf9e3b7ab8f404876ad39
+  AWARE_VERSION: 4.33.16
+  AWARE_SHA256: 140372e7f450f60b1060623c35627025fdeaea1205bcad2fefd295c834df2100
 
 jobs:
   gate:

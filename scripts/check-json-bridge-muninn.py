@@ -137,8 +137,8 @@ def judge(records, sha_a, sha_b, device=None, retained7=None):
 
     s6 = [s for s in status('6') if s.get('online') is True and s.get('ready') is True]
     gen6 = s6[0]['generation'] if s6 else None
-    check('6 restarted Muninn: bdSeq 0 again and a new generation [scenario 14]',
-          s6 and verified and s6[0].get('bdSeq') == 0 and verified[0].get('bdSeq') == 0 and gen6 != gen1)
+    check('6 restarted Muninn: the next bdSeq (its session store was empty at the start) and a new generation [scenario 14]',
+          s6 and verified and verified[0].get('bdSeq') == 0 and s6[0].get('bdSeq') == 1 and gen6 != gen1)
 
     births7 = [r for r in recs('7', STATUS) if isinstance(r['body'], dict) and r['body'].get('online') is True
                and r['body'].get('generation') not in (None, gen6)]

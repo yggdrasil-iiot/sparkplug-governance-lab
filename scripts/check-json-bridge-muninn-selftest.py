@@ -86,6 +86,12 @@ def no_certificate(recs, ret, node):
             r['body']['ready'] = False
 
 
+def bdseq_repeated(recs, ret, node):
+    for r in recs:
+        if r['phase'] == '6' and isinstance(r['body'], dict) and 'bdSeq' in r['body']:
+            r['body']['bdSeq'] = 0
+
+
 TAMPERINGS = [
     ('Secret cleared 5 s after it was marked', early_clear, '7 Secret marked'),
     ('Secret cleared with JSON null instead of an empty payload', clear_as_null, '7 Secret not refreshed'),
@@ -97,6 +103,7 @@ TAMPERINGS = [
     ('B offline during the rollout', b_offline_in_10, '10 rollout to B'),
     ('no value LIVE again after the bridge restart', no_recovery, '4 the next DATA'),
     ('the restarted bridge never ready (no certificate)', no_certificate, '4 restarted bridge reports'),
+    ('bdSeq 0 again after the Muninn restart', bdseq_repeated, '6 restarted Muninn'),
 ]
 
 

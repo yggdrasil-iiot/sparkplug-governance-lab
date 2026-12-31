@@ -21,7 +21,7 @@ Assumptions compiled from the Muninn README and source code.
 | First value location | Carried in DBIRTH when devices exist, otherwise in NDATA. Without `--hierarchy`, NDATA metric names are not declared in any birth. |
 | Aliases | Muninn does not use aliases. |
 | `seq` | Starts at 0 in NBIRTH, increments by 1 per message, and wraps to 0 after 255. Absent in NDEATH. |
-| `bdSeq` | Present only in NBIRTH and NDEATH, not in DATA. It is an in-memory counter, so it restarts from 0 when a new process starts. |
+| `bdSeq` | Present only in NBIRTH and NDEATH, not in DATA. With `--session`, the last value is kept on disk in `--session-store`, so after a restart it continues from the next value instead of 0, increasing by 1 per CONNECT and wrapping to 0 after 255. |
 | QoS | NBIRTH, DBIRTH, NDATA, and DDATA use QoS 0; only NDEATH uses QoS 1. |
 | Definition verification | Muninn compares the SHA-256 of the definition bytes against `manifest.json` in the same directory. This is a source integrity check, not publisher authentication. The definition's `ref` and `version` are not in NBIRTH; the bridge reads them from configuration only. |
 | Sample metadata | Each sample metric always carries `Quality` (Int32: 192/0/500) and `ua_statuscode` (UInt32) properties. `ua_server_timestamp` and metric `timestamp` (source time) are omitted when absent and are not filled with transmit time. |
@@ -159,7 +159,7 @@ The list below consists of gate candidates. §10 lists the scenarios the first s
 | 11 | Bridge restart after a new session sends only NBIRTH without DBIRTH | Synthetic | Previous DBIRTH certificate discarded by timestamp |
 | 12 | Bridge restart after NDEATH | Synthetic | Certificate present, `online` undetermined, values `STALE` |
 | 13 | Forced bridge kill | Muninn | `_bridge` Will `online:false` |
-| 14 | `bdSeq` 0 repeated after restart | Muninn restart | Distinguished by new `generation` |
+| 14 | `bdSeq` 0 repeated after restart | Synthetic edge that repeats 0 (`JsonBridgeRecoveryTest`) | Distinguished by new `generation` |
 | 15 | Digest outside the allowed set | Normal Muninn, only bridge set changed | New values blocked, previous values `STALE` (`DIGEST_MISMATCH`) |
 | 16 | Rollout (set contains current + next) | Muninn definition change + rebirth | New generation `VERIFIED` with no gap |
 | 17 | `governed` sample without `Quality` | Synthetic | Rejected, `MISSING_METADATA` |

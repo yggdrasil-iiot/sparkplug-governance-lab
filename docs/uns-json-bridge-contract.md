@@ -21,7 +21,7 @@ Muninn README와 소스를 기준으로 정리한 전제이다.
 | 첫 값 위치 | 디바이스가 있으면 DBIRTH에, 없으면 NDATA에 담긴다. `--hierarchy`가 없으면 NDATA 메트릭 이름은 어떤 birth에도 선언되지 않는다. |
 | 별칭 | Muninn은 별칭을 쓰지 않는다. |
 | `seq` | NBIRTH에서 0으로 시작해 메시지마다 1씩 증가하고 255 다음에는 0이 된다. NDEATH에는 없다. |
-| `bdSeq` | NBIRTH와 NDEATH에만 담기고 DATA에는 없다. 메모리 카운터이므로 새 프로세스가 시작하면 0부터 다시 시작한다. |
+| `bdSeq` | NBIRTH와 NDEATH에만 담기고 DATA에는 없다. `--session`에서는 마지막 값을 디스크의 `--session-store` 디렉터리에 저장하므로 프로세스가 재시작해도 0이 아니라 다음 값부터 이어가며, CONNECT마다 1씩 증가해 255 다음은 0이 된다. |
 | QoS | NBIRTH, DBIRTH, NDATA, DDATA는 QoS 0이고 NDEATH만 QoS 1이다. |
 | 정의 검증 | Muninn은 정의 바이트의 SHA-256을 같은 디렉터리의 `manifest.json`과 비교한다. 이는 출처 무결성 확인이며 발행자 인증이 아니다. 정의의 `ref`와 `version`은 NBIRTH에 없으며 브리지는 설정에서만 읽는다. |
 | 샘플 메타데이터 | 각 샘플 메트릭에는 항상 `Quality`(Int32: 192/0/500)와 `ua_statuscode`(UInt32) 속성이 붙는다. `ua_server_timestamp`와 메트릭 `timestamp`(소스 시각)는 값이 없으면 생략하며 전송 시각으로 채우지 않는다. |
@@ -159,7 +159,7 @@ Aware 인증서 활용(2026-12-13 실측, ADR-0002 §3.1):
 | 11 | 새 세션이 DBIRTH 없이 NBIRTH만 보낸 뒤 브리지 재시작 | 합성 | 타임스탬프로 이전 DBIRTH 인증서 폐기 |
 | 12 | NDEATH 이후 브리지 재시작 | 합성 | 인증서는 있으나 `online` 미확정, 값 `STALE` |
 | 13 | 브리지 강제 종료 | Muninn | `_bridge` Will `online:false` |
-| 14 | 재시작으로 `bdSeq` 0 반복 | Muninn 재시작 | 새 `generation`으로 구분 |
+| 14 | 재시작으로 `bdSeq` 0 반복 | 0을 반복하는 합성 엣지 (`JsonBridgeRecoveryTest`) | 새 `generation`으로 구분 |
 | 15 | 허용 집합 밖의 digest | 정상 Muninn, 브리지 집합만 변경 | 새 값 차단, 이전 값 `STALE`(`DIGEST_MISMATCH`) |
 | 16 | 롤아웃(집합에 현재 + 다음 포함) | Muninn 정의 변경 + rebirth | 공백 없이 새 세대 `VERIFIED` |
 | 17 | `Quality` 없는 `governed` 샘플 | 합성 | 거부, `MISSING_METADATA` |

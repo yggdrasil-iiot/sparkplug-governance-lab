@@ -17,9 +17,9 @@ and its session; every _status bdSeq must equal the bdSeq of its generation's NB
 field the input does not carry must be absent from the output: the judge reports it as MISSING
 and fails if the bridge made one up. Fields the v1 value message does not carry at all are listed as MISSING too.
 
-Session recovery (phases 11-14): Muninn with a Primary Host births (bdSeq 0), the host goes
-offline (NDEATH, reconnect with bdSeq 1, no birth), comes back (new NBIRTH, bdSeq 1), and the gate
-then publishes a late NDEATH with bdSeq 0. Old values must be STALE until a sample of the new
+Session recovery (phases 11-14): Muninn with a Primary Host births (bdSeq n), the host goes
+offline (NDEATH, reconnect with bdSeq n+1, no birth), comes back (new NBIRTH, bdSeq n+1), and the gate
+then publishes a late NDEATH with bdSeq n. Old values must be STALE until a sample of the new
 session arrives, and the late NDEATH must leave the new session alone.
 
 Prints one PASS or FAIL line per check and exits 1 if any fails. --selftest applies tamperings
@@ -376,19 +376,23 @@ def recovery(uns, spb, node, retained12, retained14):
         return [m['value'] for r in spb if r['phase'] == ph and r['type'] == kind
                 for m in r['payload']['metrics'] if m['name'] == 'bdSeq']
 
-    up11 = [s for s in status('11') if s.get('online') is True and s.get('ready') is True and s.get('bdSeq') == 0]
+    births11 = spb_bd('11', 'NBIRTH')
+    old = births11[0] if len(births11) == 1 else None   # n: Muninn goes on counting over its restarts
+    new = None if old is None else (old + 1) % 256
+    up11 = [s for s in status('11') if s.get('online') is True and s.get('ready') is True
+            and old is not None and s.get('bdSeq') == old]
     gen11 = up11[0].get('generation') if up11 else None
-    check('11 primary-host session: NBIRTH with bdSeq 0, status online and ready with bdSeq 0, every member LIVE '
+    check('11 primary-host session: one NBIRTH, status online and ready with its bdSeq, every member LIVE '
           'in its generation',
-          up11 and spb_bd('11', 'NBIRTH') == [0]
+          up11
           and all(any(b.get('state') == 'LIVE' and b.get('generation') == gen11 for b in values('11', m)) for m in MEMBERS))
 
     p12 = recs('12')
     death = [i for i, r in enumerate(p12) if r['topic'] == STATUS and isinstance(r['body'], dict)
              and r['body'].get('online') is False]
-    check('12 host offline: NDEATH with bdSeq 0 on the broker, status online false, every member STALE (NDEATH) '
+    check('12 host offline: NDEATH with the bdSeq of the birth on the broker, status online false, every member STALE (NDEATH) '
           'in the earlier generation',
-          death and spb_bd('12', 'NDEATH') == [0] and not [r for r in spb if r['phase'] == '12' and r['type'] == 'NBIRTH']
+          death and spb_bd('12', 'NDEATH') == [old] and not [r for r in spb if r['phase'] == '12' and r['type'] == 'NBIRTH']
           and all(any(b.get('state') == 'STALE' and b.get('staleReason') == 'NDEATH' and b.get('generation') == gen11
                       for b in values('12', m)) for m in MEMBERS))
     after_death = p12[death[0]:] if death else []
@@ -401,11 +405,11 @@ def recovery(uns, spb, node, retained12, retained14):
                   and snap[BASE + node + '/' + m].get('state') == 'STALE'
                   and snap[BASE + node + '/' + m].get('staleReason') == 'NDEATH' for m in MEMBERS))
 
-    up13 = [s for s in status('13') if s.get('online') is True and s.get('ready') is True and s.get('bdSeq') == 1
+    up13 = [s for s in status('13') if s.get('online') is True and s.get('ready') is True and s.get('bdSeq') == new
             and s.get('generation') not in (None, gen11)]
     gen13 = up13[0].get('generation') if up13 else None
-    check('13 new NBIRTH with bdSeq 1: status online and ready with bdSeq 1 in a new generation',
-          up13 and spb_bd('13', 'NBIRTH') == [1])
+    check('13 new NBIRTH with the next bdSeq: status online and ready with it in a new generation',
+          up11 and up13 and spb_bd('13', 'NBIRTH') == [new])
 
     ordered = [r for r in uns if r['phase'] in ('12', '13', '14')]
     start = next((i for i, r in enumerate(ordered) if r['phase'] == '12' and r['topic'] == STATUS
@@ -425,18 +429,18 @@ def recovery(uns, spb, node, retained12, retained14):
                         for m in MEMBERS))
 
     late = [r for r in spb if r['phase'] == '14' and r['type'] == 'NDEATH']
-    check('14 the late NDEATH with bdSeq 0 reached the broker after the new samples',
-          late and [m['value'] for r in late for m in r['payload']['metrics'] if m['name'] == 'bdSeq'] == [0])
+    check('14 the late NDEATH with the bdSeq of the session before reached the broker after the new samples',
+          late and [m['value'] for r in late for m in r['payload']['metrics'] if m['name'] == 'bdSeq'] == [old])
     s14 = status('14')
     check('14 after the late NDEATH: no status online false, no member STALE, members LIVE in the new generation, '
-          'status bdSeq stays 1',
-          late and gen13 and not any(s.get('online') is not True or s.get('bdSeq') != 1 for s in s14)
+          'status bdSeq unchanged',
+          late and gen13 and not any(s.get('online') is not True or s.get('bdSeq') != new for s in s14)
           and not any(b.get('state') != 'LIVE' or b.get('generation') != gen13 for m in MEMBERS for b in values('14', m))
           and all(values('14', m) for m in MEMBERS))
     snap = {r['topic']: r['body'] for r in retained14 or [] if r['retained']}
-    check('14 a new subscriber receives the status online with bdSeq 1 and every member LIVE in the new generation',
+    check('14 a new subscriber receives the status online with the bdSeq of the new birth and every member LIVE in the new generation',
           gen13 and isinstance(snap.get(STATUS), dict) and snap[STATUS].get('online') is True
-          and snap[STATUS].get('bdSeq') == 1 and snap[STATUS].get('generation') == gen13
+          and snap[STATUS].get('bdSeq') == new and snap[STATUS].get('generation') == gen13
           and all(isinstance(snap.get(BASE + node + '/' + m), dict) and snap[BASE + node + '/' + m].get('state') == 'LIVE'
                   and snap[BASE + node + '/' + m].get('generation') == gen13 for m in MEMBERS))
     return results
@@ -518,7 +522,12 @@ def t_stale_14(d):
 def t_bdseq_13(d):
     for r in d['uns']:
         if r['phase'] == '13' and r['topic'] == STATUS:
-            r['body']['bdSeq'] = 0
+            r['body']['bdSeq'] -= 1
+
+
+def t_late_other(d):
+    r = next(r for r in d['spb'] if r['phase'] == '14' and r['type'] == 'NDEATH')
+    next(m for m in r['payload']['metrics'] if m['name'] == 'bdSeq')['value'] -= 1
 
 
 TAMPERINGS = [
@@ -535,7 +544,8 @@ TAMPERINGS = [
     ('status online false after the late NDEATH', t_offline_14, ['14 after the late NDEATH']),
     ('a member LIVE for a new subscriber before the new birth', t_live_12, ['12 no member LIVE']),
     ('a member STALE for a new subscriber after the late NDEATH', t_stale_14, ['14 a new subscriber']),
-    ('status bdSeq 0 after the new birth', t_bdseq_13, ['13 new NBIRTH']),
+    ('status bdSeq of the session before after the new birth', t_bdseq_13, ['13 new NBIRTH']),
+    ('the late NDEATH with the bdSeq of another session', t_late_other, ['14 the late NDEATH']),
 ]
 
 
